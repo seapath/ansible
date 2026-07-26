@@ -209,40 +209,91 @@ mode.
 The hook `/etc/libvirt/hooks/qemu.d/10-seapath-pinning` is called automatically
 by libvirt on every VM start and migration.
 
-Pinning is configured per VM via Ceph RBD image metadata on its system disk:
-the RBD image named `system_<vm>` (the vm_manager naming), or else the first
-RBD disk of the domain.
+Pinning is configured per VM by a profile stored as Ceph RBD image metadata
+under the key `_seapath_alloc` on its system disk: the RBD image named
+`system_<vm>` (the vm_manager naming), or else the first RBD disk of the
+domain. The profile travels with the disk, so a VM
+migrating to another node is re-allocated there against that node's own
+topology, with nothing to configure per node.
 
-```bash
-rbd image-meta set rbd/system_<vm> _seapath_alloc '
-version: 1
-vcpus:
-  isolation: exclusive_physical
-  scheduler: FIFO
-  priority: 90
-emulator:
-  isolation: exclusive_logical
-  scheduler: FIFO
-  priority: 50
-vhost:
-  isolation: exclusive_logical
-  scheduler: FIFO
-  priority: 50
-'
+**From the inventory (recommended).** Set `seapath_alloc` in the VM's
+host variables; `deploy_vms_cluster` passes it to `vm_manager`, which writes
+the RBD metadata at VM creation and propagates it on clone:
+
+```yaml
+# host_vars/myvm.yaml
+seapath_alloc: |
+  version: 1
+  vcpus:
+    isolation: exclusive_physical
+    scheduler: FIFO
+    priority: 90
+  emulator:
+    isolation: exclusive_logical
+    scheduler: FIFO
+    priority: 50
+  vhost:
+    isolation: exclusive_logical
+    scheduler: FIFO
+    priority: 50
 ```
 
-The profile travels with the disk, so a VM migrating to another node is
-re-allocated there against that node's own topology, with nothing to configure
-per node. The VM picks up a new profile at its next start or migration.
+The profile is written in the inventory, like every other VM setting, and RBD
+carries it.
 
-If no metadata is present for a VM, all thread groups run on housekeeping
-cores with no RT scheduling (`isolation: none, scheduler: OTHER`). This is the
-intended behaviour for non-RT VMs: no configuration is needed to leave a VM
-unpinned, and a VM pinned by a static `<cputune>` block in its XML keeps
-exactly that. Setting a profile on a VM that also has `<cputune>` pins makes
-the profile win, with a warning in the log: use one or the other.
+**In standalone mode.** A standalone VM's disk is local and carries nothing,
+so the same `seapath_alloc` variable is written by `deploy_vms_standalone`
+to a file on the host instead:
 
-If the metadata cannot be read (Ceph unreachable, invalid YAML), the VM starts
+```
+/etc/seapath/alloc.d/<vm name>.yaml
+```
+
+The profile itself is identical: only the carrier differs, and the hook, the
+pool and the allocator behave exactly the same. The file is deployed with the
+VM and removed when the variable disappears from the inventory.
+
+**Directly on an existing cluster VM.** The same profile, in a file, can be
+set or updated on a VM that already exists, without redeploying it:
+
+```bash
+vm-mgr set-seapath-alloc -n myvm profile.yaml
+vm-mgr get-seapath-alloc -n myvm
+```
+
+The VM picks up the new profile at its next start or migration.
+
+**Do not set both a profile and a static `cpuset` on the same VM.** With
+`cpuset` in the inventory and a profile in place, libvirt applies the XML
+`<cputune>` at VM start and the hook re-pins afterwards: the profile wins, but
+the inventory then describes something other than what runs. Pick one per VM.
+
+Static pinning stays fully supported and is not deprecated. It is the simpler
+answer when a VM needs fixed, documented core numbers, for instance to satisfy
+an acceptance procedure that names them. A statically pinned VM also takes part
+in the pool without any cooperation: occupancy is read from `/proc` for every
+QEMU thread, whoever pinned it, so its cores are counted as busy and will never
+be handed to a container or an operator tool.
+
+The hook looks for the profile in this order:
+
+| # | Source | Used by |
+|---|--------|---------|
+| 1 | RBD image metadata `_seapath_alloc` | cluster VMs; travels with the disk across nodes |
+| 2 | `/etc/seapath/alloc.d/<vm>.yaml` | standalone VMs; written by Ansible on the host |
+| 3 | built-in all-none | any VM with neither |
+
+RBD wins when both exist, so a leftover local file on one node cannot override
+a profile that is meant to follow the VM.
+
+If no profile is found, all thread groups run on housekeeping cores with no RT
+scheduling (`isolation: none, scheduler: OTHER`). This is the intended
+behaviour for non-RT VMs: no configuration is needed to leave a VM unpinned,
+and a VM pinned by a static `<cputune>` block in its XML keeps exactly that.
+Setting a profile on a VM that also has `<cputune>` pins makes the profile
+win, with a warning in the log: use one or the other.
+
+If the profile cannot be read (Ceph unreachable, unreadable file, invalid YAML), the VM starts
 unpinned and the hook logs an error.
 
 The hook acts on `started/begin`, which libvirt sends for a normal start and

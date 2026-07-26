@@ -2,6 +2,27 @@
 # SPDX-License-Identifier: Apache-2.0
 
 ---
+# seapath-alloc leaves a thread with an unknown isolation on housekeeping and
+# only says so in its log when the VM starts: catch the typo here instead,
+# before a VM is stopped.
+- name: Check the isolation levels of the VM pinning profiles
+  ansible.builtin.assert:
+    that: _unknown | length == 0
+    fail_msg: >-
+      {{ item }}: seapath_alloc has an unknown isolation {{ _unknown | join(', ') }};
+      valid values are none, exclusive_logical and exclusive_physical.
+    quiet: true
+  vars:
+    _profile: "{{ hostvars[item].seapath_alloc }}"
+    # vcpus may be a list, one entry per vCPU.
+    _unknown: >-
+      {{ ((_profile | from_yaml if _profile is string else _profile) or {})
+         | dict2items | map(attribute='value') | flatten | select('mapping')
+         | map(attribute='isolation', default='none') | map('lower') | unique
+         | difference(['none', 'exclusive_logical', 'exclusive_physical']) }}
+  loop: "{{ deploy_vms_standalone_guests }}"
+  when: hostvars[item].seapath_alloc is defined
+
 - name: List all VMs
   community.libvirt.virt:
     command: list_vms
@@ -123,6 +144,26 @@
       template_vars=dict(vm=hostvars[item])) }}
   loop: "{{ deploy_vms_standalone_guests }}"
   when: item not in deploy_vms_standalone_all_vms.list_vms or (item in deploy_vms_standalone_all_vms.list_vms and hostvars[item].force is defined and hostvars[item].force)
+
+# The profile is read by the seapath-alloc libvirt hook at every VM start.
+# In cluster mode vm_manager stores it as RBD image metadata; a standalone VM
+# has no shared image to carry it, so it is written to the host instead.
+- name: Deploy VM pinning profiles
+  ansible.builtin.copy:
+    content: "{{ hostvars[item].seapath_alloc }}"
+    dest: "/etc/seapath/alloc.d/{{ item }}.yaml"
+    owner: root
+    group: root
+    mode: "0644"
+  loop: "{{ deploy_vms_standalone_guests }}"
+  when: hostvars[item].seapath_alloc | default('', true) | length > 0
+
+- name: Remove pinning profiles of VMs that no longer define one
+  ansible.builtin.file:
+    path: "/etc/seapath/alloc.d/{{ item }}.yaml"
+    state: absent
+  loop: "{{ deploy_vms_standalone_guests }}"
+  when: hostvars[item].seapath_alloc | default('', true) | length == 0
 
 - name: Start VMs
   community.libvirt.virt:
