@@ -1,0 +1,129 @@
+# Copyright (C) 2026 RTE
+# SPDX-License-Identifier: Apache-2.0
+#
+# Managed by the seapath_webui role. Edit the role, never this file.
+#
+# The service edits the inventory and runs these playbooks. It never
+# configures a machine directly: the configuration plane goes out over SSH,
+# even to this machine, so nothing below is writable except the service's own
+# state and the authorized_keys of the account it connects as, which is the
+# trust it needs to reach even itself.
+#
+# What this container is not given is worth as much as what it is: no route to
+# the host's systemd, its bus or its journal. Live state belongs to
+# prometheus-node-exporter, which every SEAPATH node runs.
+
+[Unit]
+Description=SEAPATH management web UI and API
+After=network-online.target
+Wants=network-online.target
+
+[Container]
+# seapath_webui_image in the inventory. Set it to an exact tag where a machine
+# has to be able to say which code is answering on it, and editing it then
+# applying this playbook is how the service is updated. The default is `latest`,
+# which is the tag the ISO installs and preloads.
+Image={{ seapath_webui_image }}
+ContainerName=seapath-webui
+Network=host
+# No NoNewPrivileges here. Under crun, the runtime a Debian 13 node gets with
+# podman, it leaves the container under two AppArmor labels at once, and the
+# profile of the containers then refuses the signals the service sends to what
+# it started: a cancelled run goes on. It would protect nothing, since every
+# process of this container is root in it already.
+
+# Service state: the PKI, the session secret, the SSH keys, the run traces and
+# the artefact store. The inventory repository is separate so it can be backed
+# up, cloned and exported on its own.
+Volume={{ seapath_webui_state_dir }}:{{ seapath_webui_state_dir }}:rw
+Volume={{ seapath_webui_inventory_dir }}:{{ seapath_webui_inventory_dir }}:rw
+Volume={{ seapath_webui_data_dir }}:{{ seapath_webui_data_dir }}:rw
+
+# Trust material: where this node's own key and the peer keys are installed.
+# The service appends single lines to authorized_keys and never rewrites the
+# file, because the image seeded it with the site key a conventional Ansible
+# control machine uses.
+Volume={{ seapath_webui_ansible_ssh_dir }}:{{ seapath_webui_ansible_ssh_dir }}:rw
+
+# Node identity. The container has its own UTS namespace, so without these the
+# view would show a container id and the certificate would be issued to one.
+Volume=/etc/hostname:/etc/hostname:ro
+Volume=/etc/os-release:/etc/os-release:ro
+
+# The machine's public SSH host keys, so the first connection is verified
+# without prompting and without accepting an unverified key.
+Volume=/etc/ssh:/etc/ssh:ro
+
+# Hardware, which is what the seed inventory is written from at first boot.
+# /proc is deliberately absent: with the host network namespace the container's
+# own /proc already reports the host's values.
+Volume=/sys:/sys:ro
+Volume=/dev/disk:/dev/disk:ro
+# The directory rather than corosync.conf itself: that file appears only once
+# cluster_setup_ha has run, and its presence is what tells a cluster member
+# from a standalone machine.
+Volume=/etc/corosync:/etc/corosync:ro
+
+# The cluster's configuration and keyring, for the reading of the images each
+# guest has in the pool. Changing a guest is a run, over SSH, so the libvirt
+# socket has no place here: writing to it is being root on this machine.
+Volume=/etc/ceph:/etc/ceph:ro
+
+# PAM against the machine's own accounts, and the Unix group that grants each
+# role. The whole directory read only rather than three files: usermod writes a
+# new file and renames it over the old one, so a bind mount of the file would
+# pin the inode the container started with and an operator added to
+# {{ seapath_webui_admin_group }} would stay locked out until a restart.
+Volume=/etc:/run/host/etc:ro
+
+# The profiles the distribution ships. The name of the selected one is read in
+# /etc, and whether a profile of that name exists is what tells a tuned machine
+# from one where nothing applies the profile it names. The container has a /usr
+# of its own, with no tuned in it.
+Volume=/usr/lib/tuned:/usr/lib/tuned:ro
+
+Environment=PYTHONUNBUFFERED=1
+# Which version of this role wrote this unit. The service compares it with the
+# role it would play today, and asks for one more apply when they differ.
+Environment=SEAPATH_WEBUI_UNIT_ROLE={{ seapath_webui_role_signature }}
+Environment=SEAPATH_WEBUI_BIND_ADDRESS={{ seapath_webui_bind_address }}
+Environment=SEAPATH_WEBUI_PORT={{ seapath_webui_port }}
+Environment=SEAPATH_WEBUI_ADMIN_GROUP={{ seapath_webui_admin_group }}
+Environment=SEAPATH_WEBUI_OPERATOR_GROUP={{ seapath_webui_operator_group }}
+Environment=SEAPATH_WEBUI_VIEWER_GROUP={{ seapath_webui_viewer_group }}
+Environment=SEAPATH_WEBUI_ANSIBLE_USER={{ seapath_webui_ansible_user }}
+Environment=SEAPATH_WEBUI_ANSIBLE_SSH_DIR={{ seapath_webui_ansible_ssh_dir }}
+{% if seapath_webui_additional_sans %}
+Environment=SEAPATH_WEBUI_TLS_ADDITIONAL_SANS={{ seapath_webui_additional_sans }}
+{% endif %}
+{% if seapath_webui_http_proxy %}
+# The way to the registry the Deployment page asks for versions. The service
+# reads the other machines' exporters without it, whatever no_proxy says.
+{% for name, value in seapath_webui_proxy_environment.items() %}
+Environment={{ name }}={{ value }}
+{% endfor %}
+{% endif %}
+
+[Service]
+Restart=always
+RestartSec=5
+# A leak stops at this service, and the guests keep their memory.
+MemoryMax={{ seapath_webui_memory_max }}
+
+# Dropping this file on a machine and starting the unit has to be enough. All
+# of these are inert when empty, which is what makes creating them harmless.
+ExecStartPre=/usr/bin/mkdir -p {{ seapath_webui_state_dir }} {{ seapath_webui_inventory_dir }} {{ seapath_webui_data_dir }} /etc/corosync /etc/ceph
+# On a line of its own and allowed to fail, since /usr can be read only. Empty,
+# it says what is true of a machine without tuned: no profile is shipped.
+ExecStartPre=-/usr/bin/mkdir -p /usr/lib/tuned
+ExecStartPre=/usr/bin/chmod 0700 {{ seapath_webui_state_dir }}
+{% if seapath_webui_cpu_affinity %}
+# Housekeeping CPUs, the complement of isolcpus. This service must never
+# compete with a real time guest.
+CPUAffinity={{ seapath_webui_cpu_affinity }}
+CPUQuota={{ seapath_webui_cpu_quota }}
+Nice={{ seapath_webui_nice }}
+{% endif %}
+
+[Install]
+WantedBy=multi-user.target

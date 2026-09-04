@@ -1,0 +1,23 @@
+# Copyright (C) 2026 RTE
+# SPDX-License-Identifier: Apache-2.0
+---
+# How `seapath_webui_http_proxy` is handed on, written once for the pull and
+# for the container. Lower case because podman and Python both read it, and
+# Python prefers it when both cases are set.
+seapath_webui_proxy_environment:
+  http_proxy: "{{ seapath_webui_http_proxy }}"
+  https_proxy: "{{ seapath_webui_http_proxy }}"
+  no_proxy: "{{ seapath_webui_no_proxy }}"
+
+# What decides the content of the unit, hashed. The run that installs a version
+# of the web UI is played by the version before it, with the role that one
+# carries, and this is how the new one can tell. The web UI hashes the same
+# three files in the same order.
+seapath_webui_role_signature: >-
+  {{
+    (
+      lookup('ansible.builtin.file', role_path + '/defaults/main.yml', rstrip=false)
+      + lookup('ansible.builtin.file', role_path + '/templates/seapath-webui.container.j2', rstrip=false)
+      + lookup('ansible.builtin.file', role_path + '/vars/main.yml', rstrip=false)
+    ) | hash('sha256')
+  }}
