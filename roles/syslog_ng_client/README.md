@@ -20,6 +20,18 @@ If not, TLS encryption is deactivated.
 | syslog_tls_key          |  No      | String      |         | Syslog TLS private key                                             |
 | syslog_tls_server_ca    |  No      | String      |         | Syslog TLS CA                                                      |
 
+## Configuration version
+
+The `@version` line of `syslog-ng.conf` is the version of the installed
+syslog-ng (`syslog-ng --version`), or `syslog_config_version_fallback` when it
+cannot be read. Set `syslog_config_version` to declare another one: syslog-ng
+runs an older version in compatibility mode, and refuses a newer one.
+
+| Variable                       | Required | Type   | Default  | Comments                                          |
+|--------------------------------|----------|--------|----------|----------------------------------------------------|
+| syslog_config_version          |  No      | String | detected | Pin the declared version, skipping the detection   |
+| syslog_config_version_fallback |  No      | String | `3.38`   | Used only when the detection fails                 |
+
 ## TLS policy
 
 When TLS is enabled the destination restricts the handshake to TLS 1.2 and
