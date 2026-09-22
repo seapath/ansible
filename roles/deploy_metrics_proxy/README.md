@@ -158,6 +158,11 @@ Deploy the role on a node first, then point its targets at the proxy: in
 between, the exporters of that node are on the loopback and its targets are
 down.
 
+[PROMETHEUS.md](../seapath_alloc/PROMETHEUS.md) has the scrape configuration
+of a SEAPATH site, and a `proxy: "true"` label that moves its nodes behind the
+proxy one at a time: see
+[its proxy section](../seapath_alloc/PROMETHEUS.md#behind-the-per-node-metrics-proxy).
+
 ### Pinning self-signed certificates
 
 Without a site PKI, each node signs its own certificate, and `ca_file` is the

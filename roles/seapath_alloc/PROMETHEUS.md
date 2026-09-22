@@ -40,6 +40,7 @@ what the `file_sd_configs` plus static labels pattern below is for.
 | `seapath_custom_exporter` | `seapath-exporter` | 9184 | `deploy_prometheus_exporters` | `hypervisors` |
 | `libvirt_exporter` | `prometheus-libvirt-exporter` | 9177 | `deploy_prometheus_exporters` | `hypervisors` |
 | `podman_exporter` | `prometheus-podman-exporter` | 9882 | `deploy_prometheus_exporters` | `hypervisors` |
+| `smartctl` | `smartctl_exporter` | 9633 | `deploy_prometheus_exporters` | the physical machines: `cluster_machines` and `hypervisors` |
 
 The `seapath-alloc` metrics (`seapath_alloc_*`) are not a separate job: they
 are written as a Prometheus textfile
@@ -66,6 +67,7 @@ logging into each machine, and an alerting rule can watch them.
 | `nodename` | Cluster dashboard (`$nodename` template variable, per-node panels) | Static label on the target, set to `inventory_hostname` |
 | `project` | Not read by the bundled dashboards | Optional: useful to scope a multi-site/multi-project Prometheus (alerting rules, dashboard folders) |
 | `seapath` | Scrape filtering only (see below) | Optional: only needed on a standalone machine (`standalone_machine` inventory group) |
+| `proxy` | Scrape routing only (see [the metrics proxy](#behind-the-per-node-metrics-proxy)) | Optional: `"true"` on a host where `deploy_metrics_proxy` is deployed; dropped before ingestion |
 
 `cluster` and `nodename` are mandatory for every `cluster_machines` /
 `hypervisors` host if you want to use the cluster dashboard. A standalone
@@ -187,6 +189,19 @@ scrape_configs:
         regex: "(.+)"
         target_label: __address__
         replacement: "${1}:9882"
+
+  - job_name: smartctl
+    file_sd_configs:
+      - files: ["/etc/prometheus/targets/*.yml"]
+    relabel_configs:
+      - source_labels: [cluster, seapath]
+        separator: ";"
+        regex: '.+;.*|.*;true'
+        action: keep
+      - source_labels: [__address__]
+        regex: "(.+)"
+        target_label: __address__
+        replacement: "${1}:9633"
 ```
 
 The dashboards compute their rates over `$__rate_interval`, which Grafana
@@ -213,6 +228,9 @@ other projects) on hosts that have nothing to do with SEAPATH at all.
   selects the right hosts. The `seapath: "true"` fallback exists for
   standalone machines, which carry no `cluster` label; without it they would
   never be scraped by these three jobs.
+- `smartctl` keeps on `cluster` or `seapath: "true"` too, and that selects
+  exactly the machines it runs on: every machine of a cluster, observers
+  included, and the standalone hypervisors.
 
 **Caveat, 2-hypervisor + 1-observer clusters:** an observer is in
 `cluster_machines` (so it correctly gets `cluster`/`ha` scraping) but not in
@@ -243,3 +261,104 @@ relabel_configs:
 Neither of the bundled dashboards needs this (the cluster dashboard keys off
 `cluster`/`nodename`, the single-node one off `instance`), so treat it as
 optional convenience, not a requirement.
+
+## Behind the per-node metrics proxy
+
+Everything above assumes Prometheus reaches each exporter directly, which
+means seven HTTP endpoints per hypervisor, in the clear, on the administration
+network. The `deploy_metrics_proxy` role replaces that with a single TLS
+endpoint per node: an nginx serves each exporter on its own path of port 9464,
+`/metrics/<job>`, and the exporters move to `127.0.0.1` (see
+[its README](../deploy_metrics_proxy/README.md)).
+
+The role is turned on node by node, so one Prometheus usually scrapes both
+kinds of hosts for a while. A `proxy: "true"` label in the target files says
+which hosts are behind the proxy:
+
+```yaml
+# /etc/prometheus/targets/<project>.yml
+- targets: ["192.0.2.11"]
+  labels: { project: siteA, cluster: siteA, nodename: siteA-node1, proxy: "true" }
+- targets: ["192.0.2.12"]
+  labels: { project: siteA, cluster: siteA, nodename: siteA-node2 }
+```
+
+The seven jobs above stay, `keep` rules included, and route each target from
+that label. A `replace` rule whose regex does not match leaves the target
+alone, so three rules shared by all jobs switch a tagged host to HTTPS, the
+path of the job and the proxy port, and the last rule gives the other hosts
+their exporter port as before. Shown here for `node`:
+
+```yaml
+scrape_configs:
+  - job_name: node
+    file_sd_configs:
+      - files: ["/etc/prometheus/targets/*.yml"]
+    # Used by the targets switched to https only.
+    tls_config:
+      # The CA of the site PKI, or the certificates the nodes signed
+      # themselves, concatenated, each checked against the fingerprint the run
+      # printed. cert_file and key_file are what
+      # deploy_metrics_proxy_tls_client_ca asks for.
+      ca_file: /etc/prometheus/seapath-ca.crt
+      cert_file: /etc/prometheus/prometheus.crt
+      key_file: /etc/prometheus/prometheus.key
+    relabel_configs:
+      # Written before __address__ gets a port, so the series keep the same
+      # instance whether the host is behind the proxy or not.
+      - source_labels: [__address__]
+        regex: "(.+)"
+        target_label: instance
+        replacement: "${1}:9100"
+      - source_labels: [proxy]
+        regex: "true"
+        target_label: __scheme__
+        replacement: https
+      - source_labels: [proxy, job]
+        separator: ";"
+        regex: "true;(.+)"
+        target_label: __metrics_path__
+        replacement: "/metrics/${1}"
+      - source_labels: [proxy, __address__]
+        separator: ";"
+        regex: "true;(.+)"
+        target_label: __address__
+        replacement: "${1}:9464"
+      # Hosts without the proxy: __address__ is still a bare address.
+      - source_labels: [__address__]
+        regex: "([^:]+)"
+        target_label: __address__
+        replacement: "${1}:9100"
+      # Routing only: keeping it would change the identity of every series of
+      # a host the day it moves behind the proxy.
+      - regex: proxy
+        action: labeldrop
+```
+
+The other six jobs take the same rules and change only the port, in the
+`instance` rule and the last `__address__` rule, to the one of the
+[exporter table](#exporters-and-jobs). The path comes from the job name
+(`/metrics/ceph`, `/metrics/ha`, `/metrics/seapath_custom_exporter`,
+`/metrics/libvirt_exporter`, `/metrics/podman_exporter`,
+`/metrics/smartctl`), so the three
+proxy rules are identical in every job and fit a YAML anchor. The `instance`
+rule is what keeps the single-node dashboard working, since every job of a
+proxied host reaches the same address and port. The last `__address__` rule
+expects IPv4 addresses or host names as targets.
+
+A node that does not run an exporter answers 404 on its path, and one whose
+exporter is down answers 502, so both show up as a down target exactly as
+they did before the proxy.
+
+Moving a host is a matter of deploying the role, then adding the label: the
+exporters leave the administration address when the role is deployed, so the
+host's targets are down between the two steps. Prometheus rereads the target
+files on its own.
+
+### Pinning self-signed certificates
+
+Without a site PKI, `ca_file` is the concatenation of the certificates the
+nodes signed themselves, each checked against the fingerprint the run printed:
+see [the proxy README](../deploy_metrics_proxy/README.md#pinning-self-signed-certificates).
+Prometheus refuses the whole configuration when `ca_file` is missing or holds
+no certificate, even if no target is switched to HTTPS yet.
