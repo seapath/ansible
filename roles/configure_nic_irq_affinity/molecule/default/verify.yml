@@ -1,0 +1,59 @@
+# Copyright (C) 2026 RTE
+# SPDX-License-Identifier: Apache-2.0
+---
+- name: Verify
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Read the configuration files
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      loop:
+        - /etc/nic-irq-affinity.conf
+        - /etc/nic-rx-usecs.conf
+      register: configure_nic_irq_affinity_test_conf
+
+    - name: Check the interfaces each file names
+      ansible.builtin.assert:
+        that:
+          - _affinity == (['eth0 0', 'eth1 slot=sv0:0'] if inventory_hostname == 'both' else [])
+          - _usecs == ['eth0 0', 'eth9 10']
+      vars:
+        _files: "{{ configure_nic_irq_affinity_test_conf.results | map(attribute='content') | map('b64decode') | list }}"
+        _affinity: "{{ _files[0].splitlines() | reject('match', '#') | list }}"
+        _usecs: "{{ _files[1].splitlines() | reject('match', '#') | list }}"
+
+    - name: Check the monitor runs # noqa: command-instead-of-module
+      ansible.builtin.command: systemctl is-active nic-irq-affinity.service
+      changed_when: false
+
+    # Started again, the monitor finds the value in place and leaves it.
+    - name: Restart the monitor
+      ansible.builtin.systemd:
+        name: nic-irq-affinity.service
+        state: restarted
+
+    - name: Wait for its startup pass
+      ansible.builtin.command: pgrep -f "^ip monitor link"
+      register: configure_nic_irq_affinity_test_monitor
+      until: configure_nic_irq_affinity_test_monitor.rc == 0
+      retries: 20
+      delay: 1
+      changed_when: false
+
+    - name: Read the changes made to the interface that is up
+      ansible.builtin.slurp:
+        src: /var/lib/ethtool-eth0
+      register: configure_nic_irq_affinity_test_eth0
+
+    - name: Look for changes to the interface that does not exist
+      ansible.builtin.stat:
+        path: /var/lib/ethtool-eth9
+      register: configure_nic_irq_affinity_test_eth9
+
+    - name: Check rx-usecs was set once, on eth0 alone
+      ansible.builtin.assert:
+        that:
+          - (configure_nic_irq_affinity_test_eth0.content | b64decode) == "0\n"
+          - not configure_nic_irq_affinity_test_eth9.stat.exists

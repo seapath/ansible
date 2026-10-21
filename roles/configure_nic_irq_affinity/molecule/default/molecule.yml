@@ -1,0 +1,50 @@
+# Copyright (C) 2026 RTE
+# SPDX-License-Identifier: Apache-2.0
+---
+dependency:
+  name: galaxy
+
+driver:
+  name: podman
+
+# The interface of a container has no IRQ and no coalescing: ethtool is
+# replaced by a script that keeps the value in a file.
+# both: affinity and coalescing.
+# usecs: coalescing alone.
+platforms:
+  - name: both
+    image: docker.io/geerlingguy/docker-debian13-ansible:latest
+    privileged: true
+    command: /sbin/init
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+  - name: usecs
+    image: docker.io/geerlingguy/docker-debian13-ansible:latest
+    privileged: true
+    command: /sbin/init
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+
+provisioner:
+  name: ansible
+  config_options:
+    defaults:
+      roles_path: "${MOLECULE_PROJECT_DIRECTORY}/.."
+  playbooks:
+    prepare: prepare.yml
+    converge: converge.yml
+    verify: verify.yml
+  inventory:
+    group_vars:
+      all:
+        nics_rx_usecs:
+          - eth0: 0
+          - eth9: 10
+    host_vars:
+      both:
+        nics_affinity:
+          - eth0: "0"
+          - eth1: "slot=sv0:0"
+
+verifier:
+  name: ansible

@@ -1,0 +1,27 @@
+# Copyright (C) 2026 RTE
+# SPDX-License-Identifier: Apache-2.0
+---
+- name: Prepare
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Install ip and logger, which the monitor runs
+      ansible.builtin.apt:
+        name:
+          - bsdutils
+          - iproute2
+        update_cache: true
+
+    # igb's default, and each change on a line of its own.
+    - name: Install an ethtool that keeps rx-usecs in a file
+      ansible.builtin.copy:
+        content: |
+          #!/bin/sh
+          state=/var/lib/ethtool-$2
+          case "$1" in
+          -c) printf 'Coalesce parameters for %s:\nrx-usecs:\t%s\n' "$2" "$(tail -n 1 "$state" 2>/dev/null || echo 3)" ;;
+          -C) echo "$4" >> "$state" ;;
+          esac
+        dest: /usr/local/sbin/ethtool
+        mode: "0755"
