@@ -13,6 +13,9 @@ in the quadlets.
 
 It is run by `playbooks/deploy_containers_cluster.yaml`.
 
+What a supplier hands over for this role, and the rules its quadlets follow, is
+in [DELIVERY.md](DELIVERY.md).
+
 ## Requirements
 
 * A cluster set up by `cluster_setup_cephadm.yaml` and `cluster_setup_ha.yaml`.
@@ -214,7 +217,7 @@ quadlet, as without this role (see `roles/seapath_alloc`).
 ## Configuration
 
 A workload may have no configuration file and keep all of its configuration on
-its RBD image, made through its own HMI or protocol: its
+its RBD image, made through its own HMI or protocol (see DELIVERY.md): its
 entry has no `config`, and the role writes nothing to
 `/etc/seapath-containers/<name>/`.
 
