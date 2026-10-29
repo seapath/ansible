@@ -1,0 +1,256 @@
+# Copyright (C) 2026 RTE
+# SPDX-License-Identifier: Apache-2.0
+---
+# The RBD image is filled once, when it is created: nothing can have it
+# mounted then, and a redeployment never overwrites what the workload wrote
+# there since. rbd info exits 2 when the image does not exist; any other
+# failure (Ceph unreachable) must not be taken for a missing image.
+- name: "Look for the RBD image of {{ _name }}"
+  ansible.builtin.command:
+    cmd: rbd info rbd/{{ _name }} --format json
+  register: deploy_containers_cluster_rbd_info
+  changed_when: false
+  failed_when: deploy_containers_cluster_rbd_info.rc not in [0, 2]
+  when: container.rbd is defined
+
+- name: "Create and fill the RBD image of {{ _name }}"
+  when:
+    - container.rbd is defined
+    - deploy_containers_cluster_rbd_info.rc == 2
+  vars:
+    _mountpoint: "/mnt/rbd/{{ _name }}"
+  block:
+    - name: "Create and mount the RBD image of {{ _name }}"
+      ansible.builtin.command:
+        cmd: seapath-rbd-mount {{ _name }} {{ container.rbd.size }}
+      changed_when: true
+
+    - name: "Create the directories of the files of {{ _name }}"
+      ansible.builtin.file:
+        path: "{{ (_mountpoint ~ '/' ~ _file.dest) | dirname }}"
+        state: directory
+        owner: "{{ _file.owner | default('root') }}"
+        group: "{{ _file.group | default('root') }}"
+        mode: "0755"
+      loop: "{{ container.rbd.files | default([]) }}"
+      loop_control:
+        loop_var: _file
+        label: "{{ _file.dest }}"
+
+    - name: "Copy to the RBD image the files of {{ _name }}"
+      ansible.builtin.copy:
+        src: "{{ _file.src }}"
+        dest: "{{ _mountpoint }}/{{ _file.dest }}"
+        owner: "{{ _file.owner | default('root') }}"
+        group: "{{ _file.group | default('root') }}"
+        mode: "{{ _file.mode | default('0644') }}"
+      loop: "{{ container.rbd.files | default([]) }}"
+      loop_control:
+        loop_var: _file
+        label: "{{ _file.dest }}"
+
+    - name: "Unmount the RBD image of {{ _name }}"
+      ansible.builtin.command:
+        cmd: seapath-rbd-unmount {{ _name }}
+      changed_when: true
+
+  # A half-filled image would be taken for a filled one on the next run.
+  rescue:
+    - name: "Unmount after the failure the RBD image of {{ _name }}"
+      ansible.builtin.command:
+        cmd: seapath-rbd-unmount {{ _name }}
+      changed_when: true
+
+    - name: "Remove after the failure the RBD image of {{ _name }}"
+      ansible.builtin.command:
+        cmd: rbd rm rbd/{{ _name }}
+      changed_when: true
+
+    - name: "Report the failure to fill the RBD image of {{ _name }}"
+      ansible.builtin.fail:
+        msg: >-
+          {{ _name }}: filling the RBD image failed on
+          {{ ansible_failed_task.name }}: {{ ansible_failed_result.msg | default(ansible_failed_result) }}.
+          The image was removed, run the playbook again once fixed.
+
+# The image follows its entry upwards: a size larger than the image is given
+# to rbd resize, and the node that has it mounted grows its filesystem online.
+# A node that mounts it later grows it then (seapath-rbd-mount), which also
+# finishes a growth this run could not. An image is never shrunk: ext4 cannot
+# shrink while mounted, and what the workload wrote past the new end would be
+# lost. rbd reads a size with no suffix as MiB and its suffixes as powers of
+# 1024, and so does the comparison. Its variables carry a _rbd_ prefix: the
+# include passes _unit (the systemd unit), and include variables outrank
+# block variables, which turned every suffix into the MiB default.
+- name: "Grow the RBD image of {{ _name }}"
+  when:
+    - container.rbd is defined
+    - deploy_containers_cluster_rbd_info.rc == 0
+  vars:
+    _rbd_size: "{{ container.rbd.size | string | trim }}"
+    _rbd_number: "{{ _rbd_size | regex_replace('^([0-9]+(\\.[0-9]+)?).*$', '\\1') }}"
+    _rbd_unit: "{{ (_rbd_size | regex_replace('^[0-9.]+\\s*', '') | upper)[:1] or 'M' }}"
+    _rbd_wanted: "{{ (_rbd_number | float * 1024 ** ({'K': 1, 'M': 2, 'G': 3, 'T': 4, 'P': 5}[_rbd_unit] | default(2))) | int }}"
+    _rbd_current: "{{ (deploy_containers_cluster_rbd_info.stdout | from_json).size | int }}"
+  block:
+    - name: "Check that this run does not shrink the RBD image of {{ _name }}"
+      ansible.builtin.assert:
+        that: _rbd_wanted | int >= _rbd_current | int
+        fail_msg: >-
+          {{ _name }}: rbd.size is {{ _rbd_size }}, {{ _rbd_wanted }} bytes,
+          and its RBD image already holds {{ _rbd_current }}. An image is
+          never shrunk: give it a size at least as large.
+        quiet: true
+
+    - name: "Resize the RBD image of {{ _name }}"
+      ansible.builtin.command:
+        cmd: rbd resize rbd/{{ _name }} --size {{ _rbd_size }}
+      when: _rbd_wanted | int > _rbd_current | int
+      changed_when: true
+
+    - name: "Find the node that mounts the RBD image of {{ _name }}"
+      ansible.builtin.command:
+        cmd: findmnt -rn -o SOURCE /mnt/rbd/{{ _name }}
+      delegate_to: "{{ _host }}"
+      loop: "{{ ansible_play_hosts }}"
+      loop_control:
+        loop_var: _host
+      register: deploy_containers_cluster_rbd_mounted
+      changed_when: false
+      failed_when: deploy_containers_cluster_rbd_mounted.rc not in [0, 1]
+
+    # Run whether or not the image grew now, so a run after one that resized
+    # the image and failed here grows the filesystem too. It does nothing
+    # when the filesystem already fills its device.
+    - name: "Grow the filesystem of {{ _name }}"
+      ansible.builtin.command:
+        argv:
+          - resize2fs
+          - "{{ _mounted.stdout | trim }}"
+      delegate_to: "{{ _mounted._host }}"
+      loop: "{{ deploy_containers_cluster_rbd_mounted.results | selectattr('rc', 'equalto', 0) }}"
+      loop_control:
+        loop_var: _mounted
+        label: "{{ _mounted._host }}"
+      register: deploy_containers_cluster_resize2fs
+      changed_when: "'Nothing to do' not in (deploy_containers_cluster_resize2fs.stdout ~ deploy_containers_cluster_resize2fs.stderr)"
+
+# The images the workload was last deployed with are kept in the metadata of
+# its RBD image. When they change, a snapshot keeps the state the workload
+# wrote with the version it leaves, before the new one reads or migrates it.
+# The workload runs meanwhile: the snapshot is what a power cut would leave,
+# which an application that writes its state atomically reads back.
+- name: "Snapshot before its images change the state of {{ _name }}"
+  when: container.rbd is defined
+  vars:
+    _images: "{{ container.images | default([]) | map(attribute='name') | join(' ') }}"
+  block:
+    - name: "Read the images deployed for {{ _name }}"
+      ansible.builtin.command:
+        cmd: rbd image-meta list rbd/{{ _name }} --format json
+      register: deploy_containers_cluster_rbd_meta
+      changed_when: false
+
+    - name: "Snapshot the RBD image of {{ _name }}"
+      ansible.builtin.command:
+        cmd: rbd snap create rbd/{{ _name }}@{{ now(utc=true, fmt='%Y%m%dT%H%M%SZ') }}-{{ _left | regex_replace('[^A-Za-z0-9_.-]', '_') }}
+      vars:
+        _deployed: "{{ ((deploy_containers_cluster_rbd_meta.stdout | trim or '{}') | from_json)['seapath.images'] | default('') }}"
+        _left: "{{ (_deployed.split(' ') | first).split(':') | last }}"
+      when:
+        - _deployed | length > 0
+        - _deployed != _images
+      changed_when: true
+
+    - name: "Record the images deployed for {{ _name }}"
+      ansible.builtin.command:
+        cmd: rbd image-meta set rbd/{{ _name }} seapath.images "{{ _images }}"
+      when: ((deploy_containers_cluster_rbd_meta.stdout | trim or '{}') | from_json)['seapath.images'] | default('') != _images
+      changed_when: true
+
+    - name: "List the snapshots of {{ _name }}"
+      ansible.builtin.command:
+        cmd: rbd snap ls rbd/{{ _name }} --format json
+      register: deploy_containers_cluster_rbd_snaps
+      changed_when: false
+
+    # Only the snapshots this role took: an operator's own stay.
+    - name: "Remove the oldest snapshots of {{ _name }}"
+      ansible.builtin.command:
+        cmd: rbd snap rm rbd/{{ _name }}@{{ _snap }}
+      loop: "{{ _ours[: -(deploy_containers_cluster_snapshots_kept | int)] if deploy_containers_cluster_snapshots_kept | int > 0 else _ours }}"
+      loop_control:
+        loop_var: _snap
+      vars:
+        _ours: >-
+          {{ (deploy_containers_cluster_rbd_snaps.stdout | trim or '[]') | from_json | map(attribute='name')
+             | select('match', '^[0-9]{8}T[0-9]{6}Z-') | sort | list }}
+      changed_when: true
+
+# Created once, like a VM: an existing resource keeps its operations and its
+# colocations. Its placement follows the entry (below).
+- name: "Look for the Pacemaker resource of {{ _name }}"
+  ansible.builtin.command:
+    cmd: crm configure show {{ _name }}
+  register: deploy_containers_cluster_resource
+  changed_when: false
+  failed_when: false
+
+- name: "Create the Pacemaker resource of {{ _name }}"
+  ansible.builtin.command:
+    cmd: crm configure load update -
+    stdin: "{{ lookup('ansible.builtin.template', 'pacemaker.crm.j2') }}"
+  when: deploy_containers_cluster_resource.rc != 0
+  changed_when: true
+
+- name: "Note that the run created the resource of {{ _name }}"
+  ansible.builtin.set_fact:
+    deploy_containers_cluster_created: "{{ deploy_containers_cluster_created | default([]) + [_name] }}"
+  when: deploy_containers_cluster_resource.rc != 0
+
+# The placement rules of an existing resource follow the entry: written again
+# when it changed them, deleted when it no longer has them. Pacemaker then moves
+# a running workload to the node they name, which is a stop and a start.
+- name: "Read the placement rules of {{ _name }}"
+  ansible.builtin.command:
+    cmd: crm configure show {{ _rule }}
+  loop: "{{ deploy_containers_cluster_placement.keys() | list }}"
+  loop_control:
+    loop_var: _rule
+  register: deploy_containers_cluster_rules
+  changed_when: false
+  failed_when: false
+  when: deploy_containers_cluster_resource.rc == 0
+
+- name: "Write the placement rules of {{ _name }}"
+  ansible.builtin.command:
+    cmd: crm configure load update -
+    stdin: "{{ _wanted }}"
+  loop: "{{ deploy_containers_cluster_rules.results | default([]) }}"
+  loop_control:
+    loop_var: _found
+    label: "{{ _found._rule }}"
+  when:
+    - _found.rc is defined
+    - _wanted | length > 0
+    - _wanted != _shown
+  vars:
+    _wanted: "{{ deploy_containers_cluster_placement[_found._rule] }}"
+    # crm folds a long line with a lone backslash.
+    _shown: >-
+      {{ (_found.stdout if _found.rc == 0 else '') | split
+         | reject('match', '^[^a-zA-Z0-9]$') | join(' ') }}
+  changed_when: true
+
+- name: "Delete the placement rules the entry no longer has for {{ _name }}"
+  ansible.builtin.command:
+    cmd: crm configure delete {{ _found._rule }}
+  loop: "{{ deploy_containers_cluster_rules.results | default([]) }}"
+  loop_control:
+    loop_var: _found
+    label: "{{ _found._rule }}"
+  when:
+    - _found.rc is defined
+    - _found.rc == 0
+    - deploy_containers_cluster_placement[_found._rule] | length == 0
+  changed_when: true
