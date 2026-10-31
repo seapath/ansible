@@ -190,17 +190,22 @@
 # ceph_conf_overrides only reaches the cluster through the ceph.conf handed
 # to "cephadm bootstrap", so it is read on the very first run and ignored
 # afterwards. Push it to the configuration store as well, so that editing it
-# on a cluster that is already bootstrapped has an effect.
+# on a cluster that is already bootstrapped has an effect. A default of the
+# role is left out once an override names its option, in any section: an
+# option of the mon section would win over one of the global section.
 - name: Build the list of Ceph configuration options to apply
   ansible.builtin.set_fact:
     cephadm_conf_options: >-
       {%- set options = [] -%}
-      {%- for section, settings in (ceph_conf_overrides | default({})).items() -%}
-      {%- for name, value in settings.items() -%}
+      {%- for source in [ceph_conf_overrides | default({}), cephadm_conf_defaults] -%}
+      {%- set overridden = options | map(attribute='name') | list -%}
+      {%- for section, settings in source.items() -%}
+      {%- for name, value in settings.items() if name | replace(' ', '_') | replace('-', '_') not in overridden -%}
       {%- set _ = options.append({
             'section': section,
             'name': name | replace(' ', '_') | replace('-', '_'),
             'value': (value | string | lower) if (value is boolean) else (value | string)}) -%}
+      {%- endfor -%}
       {%- endfor -%}
       {%- endfor -%}
       {{ options }}
