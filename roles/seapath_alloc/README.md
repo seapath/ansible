@@ -419,12 +419,29 @@ best-effort one, reads them with `sched_getaffinity` once it is pinned. The
 repacker never moves such a container, whose threads would lose the places
 the application gave them.
 
+`<isolation>` may also name groups, `<group>=<isolation>,...` with the
+scheduler `APP`, each isolation as above or a slot: a container whose
+application runs its real-time threads on a whole core and its other
+threads on a core shared with its peers asks
+`rt=exclusive_physical,be=slot:relay-be`. Each group is a claim of its own,
+labelled `<service>/<group>` and of kind `quadlet-group`, which the repacker
+never moves. The container is placed on the cores of all its groups, and
+those of each are written in `/run/seapath-alloc/groups/<service>/groups`,
+a line `<group> <cores>` each, for the application to read (the quadlet
+mounts that directory read only, makes it and removes the previous file
+before the start). `seapath-container-unpin` releases every group and
+removes the file.
+
 - Allocates one isolated core via the pool, or `n`.
 - Confines the container (Podman's `libpod-payload-*` sub-cgroup) to that
   core, and conmon and systemd's `.control` to the housekeeping cores, by
   writing `cpuset.cpus` at each level and the affinity of each thread.
 - Applies the scheduling policy to every thread of the container, including
   those it started before the pin. conmon keeps SCHED_OTHER.
+- With the scheduler `APP`, applies no policy: the application gives each of
+  its threads its own, which is what a container running a real-time engine
+  next to an agent that must stay in SCHED_OTHER needs. It then needs
+  `CAP_SYS_NICE` and `Ulimit=rtprio=<priority>`.
 - A service without a `libpod-payload-*` sub-cgroup is pinned as a whole:
   every thread of its cgroup tree gets the core and the policy.
 

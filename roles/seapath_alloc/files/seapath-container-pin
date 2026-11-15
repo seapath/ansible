@@ -15,14 +15,24 @@ other service is treated as a whole.  See cgroup.py.
 Usage:
     seapath-container-pin <service-name> <isolation> <scheduler> <priority>
 
-    isolation   exclusive_logical | exclusive_physical | none
+    isolation   <group>=<isolation>,<group>=<isolation>...: cores in
+                named groups, a claim each ("<service>/<group>"), for a
+                container whose application places its own threads
+                (scheduler APP); the cores of each group are written in
+                /run/seapath-alloc/groups/<service>/groups, a line
+                "<group> <cores>" each, which the container reads
+                | exclusive_logical | exclusive_physical | none
                 | exclusive_logical:<n> | exclusive_physical:<n>: n
                 cores of that level for the container, among which its
                 application places its own threads; never repacked
                 | slot:<name>[:<isolation>]: join the named shared-core
                 slot (created on first use, default exclusive_logical)
-    scheduler   FIFO | RR | OTHER | BATCH
-    priority    RT priority (0 for OTHER and BATCH)
+    scheduler   FIFO | RR | OTHER | BATCH | APP
+                APP: the cores are placed and the threads keep the
+                policy the application gives them, for a container that
+                runs a real-time engine next to threads that must not be
+                real time (it cannot be told apart from outside)
+    priority    RT priority (0 for OTHER, BATCH and APP)
 
 <service-name> may be given with or without the .service suffix.
 The script is designed to be called from ExecStartPost= in a quadlet.
@@ -34,7 +44,9 @@ import sys
 sys.path.insert(0, '/usr/lib/seapath')
 
 from seapath_alloc.cgroup import cgroup_procs, cgroup_root, place_service, schedule_payload
-from seapath_alloc.claim import ClaimError, claim_allocation, parse_isolation_spec
+from seapath_alloc.claim import (GROUP_KIND, ClaimError, claim_allocation,
+                                 parse_groups_spec, parse_isolation_spec,
+                                 release_unit, write_groups_file)
 from seapath_alloc.logging_setup import setup_logging
 from seapath_alloc.topology import Topology, format_cpu_list
 
@@ -66,11 +78,17 @@ def main():
     service = f"{name}.service"
 
     try:
-        isolation, slot, count = parse_isolation_spec(sys.argv[2])
+        groups = parse_groups_spec(sys.argv[2])
+        if groups is None:
+            isolation, slot, count = parse_isolation_spec(sys.argv[2])
     except ValueError as exc:
         sys.stderr.write(f"error: {exc}\n")
         sys.exit(1)
     scheduler = sys.argv[3].upper()
+    if groups is not None and scheduler != "APP":
+        sys.stderr.write("error: groups need the scheduler APP: the application"
+                         " places its threads on them\n")
+        sys.exit(1)
     try:
         priority = int(sys.argv[4])
     except ValueError:
@@ -95,6 +113,10 @@ def main():
         )
         sys.exit(1)
 
+    if groups is not None:
+        pin_groups(service, name, groups, root, main_pid)
+        return
+
     try:
         alloc = claim_allocation(
             label=name,
@@ -112,8 +134,10 @@ def main():
         sys.exit(1)
     cores = alloc.cpus
     # The policy applied is the allocation's: after a hard fallback to the
-    # housekeeping cores, FIFO and RR are dropped to OTHER.
-    scheduler, priority = alloc.scheduler.upper(), alloc.priority
+    # housekeeping cores, FIFO and RR are dropped to OTHER. APP is left to
+    # the application.
+    if scheduler != "APP":
+        scheduler, priority = alloc.scheduler.upper(), alloc.priority
 
     cpu_str = format_cpu_list(cores) or "housekeeping"
     if alloc.warning:
@@ -140,7 +164,7 @@ def main():
                 f"warning: {service}: {placement.refused} thread(s) refused"
                 f" the affinity {cpu_str}\n")
     # isolation=none still honours an RT scheduler request.
-    if cores or scheduler in ("FIFO", "RR"):
+    if scheduler != "APP" and (cores or scheduler in ("FIFO", "RR")):
         tids, refused = schedule_payload(root, scheduler, priority)
         if refused:
             applied = False
@@ -151,6 +175,62 @@ def main():
 
     state = "pinned" if applied else "partly pinned"
     print(f"{state} {service} to core(s) {cpu_str} ({scheduler}/{priority})")
+
+
+def pin_groups(service, name, groups, root, main_pid):
+    """
+    Claim each group of the container, put it on the cores of all of them,
+    and write the groups file. A group that fell back to the housekeeping
+    cores is in the file with them, and the container gets them beside the
+    cores of its other groups: it runs without the isolation it asked, as a
+    container of one claim does. A claim refused gives back the groups
+    claimed before it.
+    """
+    claimed = []
+    try:
+        for group, isolation, slot, count in groups:
+            alloc = claim_allocation(
+                label=f"{name}/{group}",
+                isolation=isolation,
+                scheduler="APP",
+                priority=0,
+                target_pid=main_pid,
+                no_apply=True,
+                kind=GROUP_KIND,
+                slot=slot,
+                count=count,
+            )
+            claimed.append((group, alloc))
+            if alloc.warning:
+                sys.stderr.write(f"warning: {service} {group}: {alloc.warning}\n")
+    except ClaimError as exc:
+        release_unit(name)
+        sys.stderr.write(f"error: {exc}\n")
+        sys.exit(1)
+    housekeeping = Topology().housekeeping_cpus()
+    groups_cpus = [(g, a.cpus or housekeeping) for g, a in claimed]
+    write_groups_file(service, groups_cpus)
+    # Without a single isolated core the container is left where it is.
+    cores = sorted({c for _, cpus in groups_cpus for c in cpus}
+                   if any(a.cpus for _, a in claimed) else set())
+    cpu_str = format_cpu_list(cores) or "housekeeping"
+    if not root:
+        sys.stderr.write(f"warning: {service}: no cgroup found, core(s) {cpu_str}"
+                         " claimed but not applied\n")
+        return
+    if cores:
+        placement = place_service(root, cores, housekeeping)
+        if not placement.cpuset:
+            sys.stderr.write(
+                f"warning: {service}: cpuset not written (cpuset controller not"
+                " delegated?), its threads are confined by affinity only\n")
+        if placement.refused:
+            sys.stderr.write(f"warning: {service}: {placement.refused} thread(s)"
+                             f" refused the affinity {cpu_str}\n")
+    for group, alloc in claimed:
+        print(f"pinned {service} {group} to core(s)"
+              f" {format_cpu_list(alloc.cpus) or 'housekeeping'}")
+    print(f"pinned {service} to core(s) {cpu_str} (APP)")
 
 
 if __name__ == "__main__":
