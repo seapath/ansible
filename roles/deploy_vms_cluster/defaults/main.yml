@@ -3,7 +3,7 @@
 
 ---
 deploy_vms_cluster_disk_copy: true
-deploy_vms_cluster_qcow2tmpuploadfolder: "/tmp"
+deploy_vms_cluster_qcow2tmpuploadfolder: "/var/tmp"
 deploy_vms_cluster_vms_disks_directory: ""
 
 # CPU pinning profile for seapath-alloc (per-VM host variable, optional).
