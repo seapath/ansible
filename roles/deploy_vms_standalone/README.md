@@ -11,7 +11,7 @@ No requirement.
 
 | Variable                                   | Required | Type   | Default                   | Comments                                                                        |
 |--------------------------------------------|----------|--------|---------------------------|---------------------------------------------------------------------------------|
-| deploy_vms_standalone_qcow2tmpuploadfolder | No       | String | "/tmp"                    | Hypervisor directory to store VM disks temporarily while VMs are beeing created |
+| deploy_vms_standalone_qcow2tmpuploadfolder | No       | String | "/var/tmp"                | Hypervisor directory to store VM disks temporarily while VMs are being created. It must be on disk and hold the largest disk image. A directory other than /tmp and /var/tmp is created and given to `ansible_user` |
 | deploy_vms_standalone_disk_pool            | No       | String | "/var/lib/libvirt/images" | Directory to store VM disks on the hypervisor                                   |
 | deploy_vms_standalone_disk_copy            | No       | Bool   | true                      | Set true to copy the VM disk from the Ansible machine before created            |
 | deploy_vms_standalone_guests               | No       | List   | `standalone_VMs`, or `VMs` | The guests this role loops over. See below                                     |
