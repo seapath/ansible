@@ -607,8 +607,9 @@ with the usual colour thresholds. The swap line shows how full the swap
 is but takes its colour from the swap-in plus swap-out rate over 5
 minutes (orange from 1 page/s, red from 256 pages/s): pages swapped out
 during an old peak stay there until read again, so a full swap on an
-idle node is no alarm. The first row only keeps the cluster-wide
-indicators (Ceph, Corosync, Pacemaker). It requires the
+idle node is no alarm. A node without swap, the default set by
+`configure_physical_machine`, reads `Swap: n/a`. The first row only
+keeps the cluster-wide indicators (Ceph, Corosync, Pacemaker). It requires the
 `cluster` and `nodename` labels on every scraped target; see
 [PROMETHEUS.md](PROMETHEUS.md) for the scrape configuration.
 
