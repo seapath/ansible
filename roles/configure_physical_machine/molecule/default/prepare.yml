@@ -1,0 +1,54 @@
+# Copyright (C) 2026 RTE
+# SPDX-License-Identifier: Apache-2.0
+---
+- name: Prepare a node as the installer leaves it
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Write an installer fstab
+      ansible.builtin.copy:
+        dest: /etc/fstab
+        mode: "0644"
+        content: |
+          /dev/mapper/vg1-swap none swap sw 0 0
+          # /dev/sdb1 none swap sw 0 0
+          /dev/vg1/swapdata /var/swapdata ext4 defaults 0 2
+          tmpfs /tmp tmpfs nodev,nosuid,size=50%,mode=1777 0 0
+
+    # /proc/swaps lists the swap of the host running the container, which the
+    # test must not turn off: swapon and swapoff work on a list in /run.
+    - name: Declare an active swap area
+      ansible.builtin.copy:
+        dest: /run/molecule-swaps
+        mode: "0644"
+        content: |
+          /dev/mapper/vg1-swap
+
+    - name: Stand in for swapon
+      ansible.builtin.copy:
+        dest: /usr/local/sbin/swapon
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          cat /run/molecule-swaps
+
+    - name: Stand in for swapoff
+      ansible.builtin.copy:
+        dest: /usr/local/sbin/swapoff
+        mode: "0755"
+        content: |
+          #!/bin/sh
+          grep -vxF "$1" /run/molecule-swaps > /run/molecule-swaps.new || true
+          mv /run/molecule-swaps.new /run/molecule-swaps
+          echo "$1" >> /run/molecule-swapoff.log
+
+    - name: Mount /tmp as a tmpfs of 512M
+      ansible.builtin.shell:
+        cmd: |
+          if [ "$(findmnt -n -o FSTYPE -M /tmp)" = tmpfs ]; then
+            mount -o remount,size=512M /tmp
+          else
+            mount -t tmpfs -o nodev,nosuid,mode=1777,size=512M tmpfs /tmp
+          fi
+      changed_when: true

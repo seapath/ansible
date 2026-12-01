@@ -16,6 +16,9 @@ No requirement.
 | logstash_server_ip             | String      | Address IP of the logstash server                                                                                                    |
 | pacemaker_shutdown_timeout     | String      | Custom timeout for stopping the systemd Pacemaker service. Time is a seconds, but support the min suffix to use minutes.Default 2min |
 | chrony_wait_timeout_sec        | String      | Custom timeout for stopping the systemd Chrony service. Time is a seconds, but support the min suffix to use minutes.Default 180     |
+| configure_physical_machine_disable_swap | Bool | Turn the swap off and comment its fstab entries. Default `true`. |
+| configure_physical_machine_tmp_size | String | Size of `/tmp` when it is a tmpfs, in fstab and on the mounted filesystem. Default `1G`, empty to leave it as is. |
+| configure_physical_machine_shm_size | String | Size of `/dev/shm`, in fstab and on the mounted filesystem. Default `2G`, empty to leave it as is. |
 | configure_physical_machine_distro_extra_modules | String list | List of distro specific kernel modules to load during boot |
 | configure_physical_machine_initramfs | String | The initramfs tool used by the distribution. Can be `initramfs-tools` or `dracut`. Do not set if the initramfs shouldn't be configured. |
 
@@ -26,3 +29,7 @@ No requirement.
   roles:
     - { role: seapath_ansible.configure_physical_machine }
 ```
+
+## Swap and tmpfs
+
+With swap, the kernel can page out the memory of any process that did not lock it, real-time ones included, so the role turns the swap off. It comments the swap entries of `/etc/fstab` and leaves the swap volume in place. Without swap a tmpfs cannot be reclaimed: its files hold RAM until they are deleted. The role therefore sizes `/tmp` (only when it is a tmpfs; a `/tmp` on disk is left alone) and `/dev/shm` in `/etc/fstab`, and remounts them with that size. It fails before any change if one of them already holds more than its new size.
