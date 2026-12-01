@@ -1,0 +1,15 @@
+# Copyright (C) 2026 RTE
+# SPDX-License-Identifier: Apache-2.0
+
+---
+# Swap lets the kernel page out the memory of any process that did not lock
+# it, real-time ones included. The role turns it off and comments its fstab
+# entries; set to false to leave the swap as the installer made it.
+configure_physical_machine_disable_swap: true
+
+# Without swap, the pages of a tmpfs stay in RAM until their files are deleted.
+# The role writes these sizes in fstab and applies them to the mounted
+# filesystem; /tmp is only sized when it is a tmpfs. Use an absolute size
+# (K, M or G suffix); an empty value leaves the mount as it is.
+configure_physical_machine_tmp_size: 1G
+configure_physical_machine_shm_size: 2G
