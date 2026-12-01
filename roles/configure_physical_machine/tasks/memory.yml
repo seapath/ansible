@@ -1,0 +1,102 @@
+# Copyright (C) 2026 RTE
+# SPDX-License-Identifier: Apache-2.0
+
+---
+- name: Turn the swap off
+  when: configure_physical_machine_disable_swap | bool
+  block:
+    - name: Comment out the swap entries of fstab
+      ansible.builtin.replace:
+        path: /etc/fstab
+        regexp: '^([ \t]*[^#\s]\S*[ \t]+\S+[ \t]+swap(?:[ \t][^\n]*)?)$'
+        replace: '# \1'
+      notify: Trigger daemon-reload
+
+    # systemd-gpt-auto-generator turns on a swap partition of the root disk by
+    # itself once fstab no longer lists any swap.
+    - name: Keep systemd from turning a swap partition on at boot
+      ansible.builtin.systemd:
+        name: swap.target
+        masked: true
+
+    - name: List the active swap areas
+      ansible.builtin.command:
+        cmd: swapon --show=NAME --noheadings
+      register: configure_physical_machine_swaps
+      changed_when: false
+      check_mode: false
+
+    - name: Turn the active swap areas off
+      ansible.builtin.command:
+        argv: [swapoff, "{{ item }}"]
+      loop: "{{ configure_physical_machine_swaps.stdout_lines }}"
+      changed_when: true
+
+- name: Read the mounts of /tmp and /dev/shm
+  ansible.builtin.command:
+    argv: [findmnt, --noheadings, --bytes, --output, "FSTYPE,SIZE,USED", --mountpoint, "{{ item.path }}"]
+  loop: "{{ configure_physical_machine_tmpfs | selectattr('size') }}"
+  loop_control:
+    label: "{{ item.path }}"
+  register: configure_physical_machine_tmpfs_mounts
+  changed_when: false
+  failed_when: configure_physical_machine_tmpfs_mounts.rc not in [0, 1]
+  check_mode: false
+
+# A tmpfs refuses a size below what it holds, and the error of mount does not
+# say so.
+- name: Check that /tmp and /dev/shm fit in their new size
+  ansible.builtin.assert:
+    that: _mount[2] | int <= item.item.size | human_to_bytes
+    fail_msg: >-
+      {{ item.item.path }} holds {{ _mount[2] | int | human_readable }},
+      more than its new size {{ item.item.size }}: free it, or change
+      configure_physical_machine_{{ 'tmp' if item.item.path == '/tmp' else 'shm' }}_size.
+    quiet: true
+  loop: "{{ configure_physical_machine_tmpfs_mounts.results }}"
+  loop_control:
+    label: "{{ item.item.path }}"
+  when: _mount[0] | default('') == 'tmpfs'
+  vars:
+    _mount: "{{ (item.stdout_lines | last | default('')).split() }}"
+
+- name: Read the fstab options of /tmp and /dev/shm
+  ansible.builtin.command:
+    argv: [findmnt, --fstab, --noheadings, --output, OPTIONS, --mountpoint, "{{ item.item.path }}"]
+  loop: "{{ configure_physical_machine_tmpfs_mounts.results }}"
+  loop_control:
+    label: "{{ item.item.path }}"
+  when: (item.stdout_lines | last | default('')).split() | first | default('') == 'tmpfs'
+  register: configure_physical_machine_tmpfs_fstab
+  changed_when: false
+  failed_when: configure_physical_machine_tmpfs_fstab.rc not in [0, 1]
+  check_mode: false
+
+# Only the size changes: a site may have added options, noexec for instance.
+- name: Size /tmp and /dev/shm in fstab
+  ansible.posix.mount:
+    path: "{{ item.item.item.path }}"
+    src: tmpfs
+    fstype: tmpfs
+    opts: "{{ (_opts | reject('match', '(size|nr_blocks)=') | list + ['size=' ~ item.item.item.size]) | join(',') }}"
+    state: present
+  loop: "{{ configure_physical_machine_tmpfs_fstab.results }}"
+  loop_control:
+    label: "{{ item.item.item.path }}"
+  when: item is not skipped
+  vars:
+    _opts: "{{ (item.stdout_lines | last | default(item.item.item.opts, true)).split(',') }}"
+  notify: Trigger daemon-reload
+
+- name: Resize the mounted /tmp and /dev/shm
+  ansible.builtin.command:
+    argv: [mount, -o, "remount,size={{ item.item.size }}", "{{ item.item.path }}"]
+  loop: "{{ configure_physical_machine_tmpfs_mounts.results }}"
+  loop_control:
+    label: "{{ item.item.path }}"
+  when:
+    - _mount[0] | default('') == 'tmpfs'
+    - _mount[1] | int != item.item.size | human_to_bytes
+  vars:
+    _mount: "{{ (item.stdout_lines | last | default('')).split() }}"
+  changed_when: true
