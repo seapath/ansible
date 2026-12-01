@@ -4,6 +4,14 @@
 # SPDX-License-Identifier: Apache-2.0
 
 ---
+configure_physical_machine_tmpfs:
+  - path: /tmp
+    opts: nodev,nosuid,mode=1777
+    size: "{{ configure_physical_machine_tmp_size }}"
+  - path: /dev/shm
+    opts: nodev,nosuid
+    size: "{{ configure_physical_machine_shm_size }}"
+
 configure_physical_machine_initramfs_rebuild_cmd: >-
   {{ configure_physical_machine_dracut_rebuild_cmd if configure_physical_machine_initramfs == "dracut" else
       configure_physical_machine_initramfs_tools_rebuild_cmd if configure_physical_machine_initramfs == "initramfs-tools" }}
