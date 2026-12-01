@@ -41,7 +41,7 @@
     mode: "0755"
   when:
     - deploy_vms_standalone_qcow2tmpuploadfolder is defined
-    - deploy_vms_standalone_qcow2tmpuploadfolder != "/tmp"
+    - deploy_vms_standalone_qcow2tmpuploadfolder not in ["/tmp", "/var/tmp"]
 
 - name: Copy the disk on target # noqa: risky-file-permissions
   ansible.builtin.copy:
