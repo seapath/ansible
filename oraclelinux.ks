@@ -40,7 +40,6 @@ part pv.1 --fstype=lvmpv --ondisk=/dev/vda  --size=5000 --grow
 volgroup vg1 --pesize=4096 pv.0
 logvol / --vgname=vg1 --name=root --fstype=ext4 --size=10000
 logvol /var/log --vgname=vg1 --name=varlog --fstype=ext4 --size=1000
-logvol swap --vgname=vg1 --name=swap --fstype=swap --size=500
 volgroup vg_ceph --pesize=4096 pv.1
 
 # Network information
