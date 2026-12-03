@@ -16,7 +16,7 @@ No requirement.
 |-----------------------------------------|----------|--------|---------|------------------------------------------------------------------------------------------|
 | item                                    | Yes      | String |         | Name of the VM to deploy. This VM must be defined in the inventory. See structure below. |
 | livemigration_user                      | No       | String |         | Linux user to use for VM livemigration                                                   |
-| deploy_vms_cluster_qcow2tmpuploadfolder | No       | String | "/tmp"  | Hypervisor directory to store VM disks temporarily while VMs are beeing created          |
+| deploy_vms_cluster_qcow2tmpuploadfolder | No       | String | "/var/tmp" | Hypervisor directory to store VM disks temporarily while VMs are being created. It must be on disk and hold the largest disk image. A directory other than /tmp and /var/tmp is created and given to `ansible_user` |
 | deploy_vms_cluster_vms_disks_directory  | No       | String |         | Path in the Ansible machine to be prepend to the disk image path                         |
 | deploy_vms_cluster_disk_copy            | No       | Bool   | true    | Set true to copy the VM disk from the Ansible machine before creating the VM             |
 | deploy_vms_cluster_guests               | No       | List   | `cluster_VMs`, or `VMs` | The guests `deploy_vms_cluster.yaml` loops over. See below                |

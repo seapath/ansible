@@ -1,0 +1,12 @@
+# Copyright (C) 2026 RTE
+# SPDX-License-Identifier: Apache-2.0
+---
+- name: Converge
+  hosts: all
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Apply the swap and tmpfs part of the role
+      ansible.builtin.include_role:
+        name: configure_physical_machine
+        tasks_from: memory.yml
