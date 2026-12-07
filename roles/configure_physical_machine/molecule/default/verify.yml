@@ -1,0 +1,39 @@
+# Copyright (C) 2026 RTE
+# SPDX-License-Identifier: Apache-2.0
+---
+- name: Verify the swap and tmpfs configuration
+  hosts: all
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Read fstab
+      ansible.builtin.slurp:
+        src: /etc/fstab
+      register: configure_physical_machine_test_fstab
+
+    - name: Read the swap areas turned off
+      ansible.builtin.slurp:
+        src: /run/molecule-swapoff.log
+      register: configure_physical_machine_test_swapoff
+
+    - name: Read the size of /tmp and /dev/shm
+      ansible.builtin.command:
+        argv: [findmnt, --noheadings, --bytes, --output, SIZE, --mountpoint, "{{ item }}"]
+      loop: [/tmp, /dev/shm]
+      register: configure_physical_machine_test_sizes
+      changed_when: false
+
+    - name: Assert the swap is off and the tmpfs are sized
+      ansible.builtin.assert:
+        that:
+          - "'# /dev/mapper/vg1-swap none swap sw 0 0' in _lines"
+          - "'# /dev/sdb1 none swap sw 0 0' in _lines"
+          - "'/dev/vg1/swapdata /var/swapdata ext4 defaults 0 2' in _lines"
+          - _lines | reject('match', '\\s*#') | map('split') | selectattr(2, 'eq', 'swap') | list == []
+          - "['tmpfs', '/tmp', 'tmpfs', 'nodev,nosuid,mode=1777,size=1G', '0', '0'] in _fields"
+          - "['tmpfs', '/dev/shm', 'tmpfs', 'nodev,nosuid,size=2G', '0', '0'] in _fields"
+          - (configure_physical_machine_test_swapoff.content | b64decode).splitlines() == ['/dev/mapper/vg1-swap']
+          - configure_physical_machine_test_sizes.results | map(attribute='stdout') | map('int') | list == [1073741824, 2147483648]
+      vars:
+        _lines: "{{ (configure_physical_machine_test_fstab.content | b64decode).splitlines() }}"
+        _fields: "{{ _lines | map('split') | list }}"
