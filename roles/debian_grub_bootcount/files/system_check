@@ -45,12 +45,26 @@ s = json.load(sys.stdin)
 sys.exit(s["num_up_osds"] != s["num_osds"])'
 }
 
+# Whether this machine is done joining the cluster. A change to the
+# configuration made while it joins gets ahead of the CIB the cluster sends it,
+# which Pacemaker then refuses as older: the machine is left with a CIB of its
+# own, where guests that run on the others are stopped.
+joined() {
+	local node
+	node="$(crm_node -n)" && [ -n "$node" ] || return 1
+	case "$(crmadmin -q -S "$node")" in
+	S_NOT_DC|S_IDLE) return 0 ;;
+	*) return 1 ;;
+	esac
+}
+
 # Once no more reboot is coming, let the machine take guests again, and let
 # Ceph move data off OSDs that stay down. crm_attribute asks the cluster how it
 # names this machine, which may differ from the hostname crm would use.
 rejoin_cluster() {
 	if [ -e "$pending/standby" ]; then
-		if retry crm_attribute --type nodes --name standby --update off; then
+		if retry joined &&
+			retry crm_attribute --type nodes --name standby --update off; then
 			rm -f "$pending/standby"
 			logger -t system_check 'Machine taken out of standby'
 		else
@@ -62,7 +76,8 @@ rejoin_cluster() {
 	# time to run, since before them the others take this machine's guests
 	# for stopped.
 	if [ -e "$pending/maintenance" ]; then
-		if retry crm_resource --wait --timeout=600s &&
+		if retry joined &&
+			retry crm_resource --wait --timeout=600s &&
 			retry crm_attribute --type crm_config --name maintenance-mode --delete; then
 			rm -f "$pending/maintenance"
 			logger -t system_check 'Cluster taken out of maintenance'
