@@ -339,8 +339,16 @@
         - name: Reattach the cluster to its guests
           when: update_debian_detach
           block:
+            # The partition is quorate before the machine is done joining it,
+            # and a change to the configuration made in between gets ahead of
+            # the CIB the cluster sends the machine, which Pacemaker then
+            # refuses as older. The quorum is read past that.
             - name: Wait for the machine to rejoin the cluster
-              ansible.builtin.command: crm_node --quorum
+              ansible.builtin.shell:
+                cmd: |
+                  node="$(crm_node -n)" && state="$(crmadmin -q -S "$node")" &&
+                  { [ "$state" = S_NOT_DC ] || [ "$state" = S_IDLE ]; } &&
+                  crm_node --quorum
               register: update_debian_quorum
               until: update_debian_quorum.stdout | trim == '1'
               retries: 60
@@ -399,8 +407,15 @@
         # guests a second time. The maintenance is then left, with its file,
         # and the run fails saying so.
         - name: Read whether the machine is in the cluster
-          ansible.builtin.command: crm_node --quorum
+          ansible.builtin.shell:
+            cmd: |
+              node="$(crm_node -n)" && state="$(crmadmin -q -S "$node")" &&
+              { [ "$state" = S_NOT_DC ] || [ "$state" = S_IDLE ]; } &&
+              crm_node --quorum
           register: update_debian_rescue_quorum
+          until: update_debian_rescue_quorum.stdout | trim == '1'
+          retries: 6
+          delay: 10
           changed_when: false
           failed_when: false
           when: update_debian_detach | default(false)
