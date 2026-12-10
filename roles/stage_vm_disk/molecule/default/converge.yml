@@ -357,7 +357,7 @@
     - name: Normalize a mixed additional disk list
       ansible.builtin.include_role:
         name: stage_vm_disk
-        tasks_from: normalize
+        tasks_from: normalize_disk_entries
       vars:
         stage_vm_disk_label: normalize-test
         stage_vm_disk_disks:
@@ -408,7 +408,7 @@
         - name: Normalize a dict entry with an unsupported key
           ansible.builtin.include_role:
             name: stage_vm_disk
-            tasks_from: normalize
+            tasks_from: normalize_disk_entries
           vars:
             stage_vm_disk_label: normalize-invalid
             stage_vm_disk_disks:
@@ -427,7 +427,7 @@
         - name: Normalize a dict entry with a label containing a path separator
           ansible.builtin.include_role:
             name: stage_vm_disk
-            tasks_from: normalize
+            tasks_from: normalize_disk_entries
           vars:
             stage_vm_disk_label: normalize-invalid-label
             stage_vm_disk_disks:
@@ -447,7 +447,7 @@
         - name: Normalize a dict entry whose autogenerate_disk_file_name is a string
           ansible.builtin.include_role:
             name: stage_vm_disk
-            tasks_from: normalize
+            tasks_from: normalize_disk_entries
           vars:
             stage_vm_disk_label: normalize-non-boolean-autogenerate
             stage_vm_disk_disks:
@@ -467,7 +467,7 @@
         - name: Normalize a dict entry that autogenerates its file name without a label
           ansible.builtin.include_role:
             name: stage_vm_disk
-            tasks_from: normalize
+            tasks_from: normalize_disk_entries
           vars:
             stage_vm_disk_label: normalize-autogenerate-without-label
             stage_vm_disk_disks:
@@ -486,7 +486,7 @@
         - name: Normalize a URL entry without checksum keys
           ansible.builtin.include_role:
             name: stage_vm_disk
-            tasks_from: normalize
+            tasks_from: normalize_disk_entries
           vars:
             stage_vm_disk_label: normalize-remote-nosum
             stage_vm_disk_disks:
@@ -504,7 +504,7 @@
         - name: Normalize a dict entry whose sha256 is empty
           ansible.builtin.include_role:
             name: stage_vm_disk
-            tasks_from: normalize
+            tasks_from: normalize_disk_entries
           vars:
             stage_vm_disk_label: normalize-empty-digest
             stage_vm_disk_disks:
@@ -526,12 +526,12 @@
           - "'Checksum mismatch' in stage_vm_disk_test_local_badsum_failure"
           - "'Checksum mismatch' in stage_vm_disk_test_existing_local_badsum_failure"
           - "'did not match' in stage_vm_disk_test_existing_remote_badsum_failure"
-          - "'Invalid disk source entry' in stage_vm_disk_test_unsupported_algo_failure"
+          - "'Invalid disk entry' in stage_vm_disk_test_unsupported_algo_failure"
           - "'A checksum is required' in stage_vm_disk_test_remote_nosum_failure"
           - "'No disk source' in stage_vm_disk_test_no_source_failure"
-          - "'Invalid disk source entry' in stage_vm_disk_test_invalid_source_entry_failure"
-          - "'Invalid disk source entry' in stage_vm_disk_test_list_entry_failure"
-          - "'Invalid disk source entry' in stage_vm_disk_test_entry_without_path_failure"
+          - "'Invalid disk entry' in stage_vm_disk_test_invalid_source_entry_failure"
+          - "'Invalid disk entry' in stage_vm_disk_test_list_entry_failure"
+          - "'Invalid disk entry' in stage_vm_disk_test_entry_without_path_failure"
           - "'non-empty hex digest' in stage_vm_disk_test_empty_digest_failure"
           - "'set stage_vm_disk_destination' in stage_vm_disk_test_no_destination_failure"
           - "'set stage_vm_disk_destination' in stage_vm_disk_test_url_without_file_failure"
@@ -539,8 +539,8 @@
           - "'Invalid disk entry' in stage_vm_disk_test_invalid_label_failure"
           - "'Invalid disk entry' in stage_vm_disk_test_non_boolean_autogenerate_failure"
           - "'Invalid disk entry' in stage_vm_disk_test_autogenerate_without_label_failure"
-          - "'Invalid disk entry' in stage_vm_disk_test_remote_nosum_entry_failure"
-          - "'Invalid disk entry' in stage_vm_disk_test_empty_digest_entry_failure"
+          - "'A checksum is required' in stage_vm_disk_test_remote_nosum_entry_failure"
+          - "'non-empty hex digest' in stage_vm_disk_test_empty_digest_entry_failure"
         fail_msg: >-
           A rejected staging attempt succeeded or failed for another reason than expected.
           Recorded failure messages (empty = succeeded):

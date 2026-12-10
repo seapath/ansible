@@ -3,43 +3,8 @@
 # SPDX-License-Identifier: Apache-2.0
 
 ---
-- name: "Validate disk source entry for {{ stage_vm_disk_label }}"
-  ansible.builtin.assert:
-    that:
-      - stage_vm_disk_source is string or stage_vm_disk_source is mapping
-      - stage_vm_disk_source is not mapping or (stage_vm_disk_source.keys() | list | difference(['path', 'label', 'autogenerate_disk_file_name'] + stage_vm_disk_checksum_preference)) | length == 0
-      - stage_vm_disk_source is not mapping or 'path' in stage_vm_disk_source
-    quiet: true
-    fail_msg: >-
-      Invalid disk source entry for '{{ stage_vm_disk_label }}': {{ stage_vm_disk_source }}.
-      Use a path string, or a dict with `path` plus optional sha512/sha384/sha256 checksum keys
-      and the optional naming keys `label` and `autogenerate_disk_file_name`. A path that is a URL
-      (http/https/ftp/ftps) is fetched on the target and requires a checksum.
-
-- name: "Validate disk source for {{ stage_vm_disk_label }}"
-  ansible.builtin.assert:
-    that: stage_vm_disk_resolved_source | length > 0
-    quiet: true
-    fail_msg: >-
-      No disk source for '{{ stage_vm_disk_label }}': set stage_vm_disk_source to a path on the
-      control node or a URL (http/https/ftp/ftps), or provide stage_vm_disk_fallback_source.
-
-- name: "Validate checksum shape for {{ stage_vm_disk_label }}"
-  ansible.builtin.assert:
-    that: stage_vm_disk_checksum | length == 0 or stage_vm_disk_checksum_present
-    quiet: true
-    fail_msg: >-
-      The checksum for '{{ stage_vm_disk_label }}' must contain at least one supported
-      algorithm key ({{ stage_vm_disk_checksum_preference | join(', ') }}) with a
-      non-empty hex digest. Got: {{ stage_vm_disk_checksum }}.
-
-- name: "Require checksum for remote disk source of {{ stage_vm_disk_label }}"
-  ansible.builtin.assert:
-    that: not stage_vm_disk_source_is_remote or stage_vm_disk_checksum_present
-    quiet: true
-    fail_msg: >-
-      A checksum is required when the disk source of '{{ stage_vm_disk_label }}' is a URL
-      (e.g. {sha256: '<hex>'}).
+- name: "Validate disk entry for {{ stage_vm_disk_label }}"
+  ansible.builtin.import_tasks: validate_disk_entry.yml
 
 - name: "Validate disk destination for {{ stage_vm_disk_label }}"
   ansible.builtin.assert:
