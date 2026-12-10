@@ -1,0 +1,26 @@
+# Copyright (C) 2026 Sprecher Automation
+# SPDX-License-Identifier: Apache-2.0
+
+---
+- name: "Validate disk entry for {{ stage_vm_disk_label }}"
+  ansible.builtin.import_tasks: validate_disk_entry.yml
+
+- name: "Require a file name in the disk source of {{ stage_vm_disk_label }}"
+  ansible.builtin.assert:
+    that: stage_vm_disk_source_file_name | length > 0
+    quiet: true
+    fail_msg: >-
+      Invalid disk entry for '{{ stage_vm_disk_label }}': {{ stage_vm_disk_source }}.
+      The path must name a file.
+
+- name: "Append normalized disk entry for {{ stage_vm_disk_label }}"
+  ansible.builtin.set_fact:
+    stage_vm_disk_normalized_disks: "{{ stage_vm_disk_normalized_disks + [_normalized_disk] }}"
+  vars:
+    _normalized_disk:
+      file: "{{ stage_vm_disk_source_file_name }}"
+      label: "{{ stage_vm_disk_source_label }}"
+      autogenerate_disk_file_name: "{{ stage_vm_disk_source_autogenerates_file_name }}"
+      local_source: "{{ '' if stage_vm_disk_source_is_remote else stage_vm_disk_source_path }}"
+      remote_source: "{{ stage_vm_disk_source_path if stage_vm_disk_source_is_remote else '' }}"
+      checksum: "{{ stage_vm_disk_checksum }}"

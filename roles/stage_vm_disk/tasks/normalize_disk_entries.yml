@@ -1,0 +1,15 @@
+# Copyright (C) 2026 Sprecher Automation
+# SPDX-License-Identifier: Apache-2.0
+
+---
+- name: "Reset normalized disk list for {{ stage_vm_disk_label }}"
+  ansible.builtin.set_fact:
+    stage_vm_disk_normalized_disks: []
+
+- name: "Validate and normalize disk entries for {{ stage_vm_disk_label }}"
+  ansible.builtin.include_tasks: normalize_disk_entry.yml
+  vars:
+    stage_vm_disk_source: "{{ disk }}"
+  loop: "{{ stage_vm_disk_disks }}"
+  loop_control:
+    loop_var: disk
