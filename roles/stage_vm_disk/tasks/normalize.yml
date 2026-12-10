@@ -9,14 +9,19 @@
     _disk_file_name: "{{ (_disk_source | urlsplit('path') if _disk_is_remote else _disk_source) | basename }}"
     _disk_checksum: "{{ disk | dict2items | selectattr('key', 'in', stage_vm_disk_checksum_preference) | list | items2dict if disk is mapping else {} }}"
     _disk_checksum_present: "{{ _disk_checksum.values() | map('string') | map('trim') | select | list | length > 0 }}"
+    _disk_label: "{{ disk.label | default('') if disk is mapping else '' }}"
+    _disk_label_present: "{{ _disk_label | length > 0 }}"
+    _disk_autogenerates_file_name: "{{ disk.autogenerate_disk_file_name | default(false) if disk is mapping else false }}"
   block:
     - name: "Validate disk entries for {{ stage_vm_disk_label }}"
       ansible.builtin.assert:
         that:
           - disk is string or disk is mapping
-          - disk is not mapping or (disk.keys() | list | difference(['path', 'label'] + stage_vm_disk_checksum_preference)) | length == 0
+          - disk is not mapping or (disk.keys() | list | difference(['path', 'label', 'autogenerate_disk_file_name'] + stage_vm_disk_checksum_preference)) | length == 0
           - disk is not mapping or 'path' in disk
-          - disk is not mapping or disk.label | default('') is match('^[A-Za-z0-9_-]*$')
+          - _disk_label is match('^[A-Za-z0-9_-]*$')
+          - disk is not mapping or disk.autogenerate_disk_file_name | default(false) is boolean
+          - not _disk_autogenerates_file_name or _disk_label_present
           - _disk_file_name | length > 0
           - _disk_checksum | length == 0 or _disk_checksum_present
           - not _disk_is_remote or _disk_checksum_present
@@ -24,9 +29,11 @@
         fail_msg: >-
           Invalid disk entry for '{{ stage_vm_disk_label }}': {{ disk }}. Use a path string,
           or a dict with `path` plus optional sha512/sha384/sha256 checksum keys (non-empty hex
-          digests) and an optional `label` (letters, digits, `_` and `-` only) that consumers
-          may reflect in the staged file name. The path must name a file; a path that is a URL
-          (http/https/ftp/ftps) is fetched on the target and requires a checksum.
+          digests), an optional `label` (letters, digits, `_` and `-` only) and an optional
+          boolean `autogenerate_disk_file_name` that consumers may reflect in the staged file
+          name; `autogenerate_disk_file_name: true` requires a `label`. The path must name a
+          file; a path that is a URL (http/https/ftp/ftps) is fetched on the target and requires
+          a checksum.
       loop: "{{ stage_vm_disk_disks }}"
       loop_control:
         loop_var: disk
@@ -41,7 +48,8 @@
       vars:
         _normalized_disk:
           file: "{{ _disk_file_name }}"
-          label: "{{ disk.label | default('') if disk is mapping else '' }}"
+          label: "{{ _disk_label }}"
+          autogenerate_disk_file_name: "{{ _disk_autogenerates_file_name }}"
           local_source: "{{ '' if _disk_is_remote else _disk_source }}"
           remote_source: "{{ _disk_source if _disk_is_remote else '' }}"
           checksum: "{{ _disk_checksum }}"

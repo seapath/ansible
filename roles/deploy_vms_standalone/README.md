@@ -50,7 +50,7 @@ whole group.
 | *member*  variable | Required | Type   | Default | Comments                                                                                                                                                                                                                                                                                                                                                                 |
 |--------------------|----------|--------|---------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | vm_disk            | No       | String or Dict |         | Path to the VM disk in `qcow2` or `img.gz` (raw gzip compressed) format on the Ansible machine, or a URL (`http`/`https`/`ftp`/`ftps`) fetched directly on the target; for `disk_extract` VMs it must point to the `img.gz` file. To verify the disk after staging, use the dict form `{path: <path or URL>, sha256: <hex>}`; one or more of `sha512`/`sha384`/`sha256` may be given, the strongest is used (for `disk_extract` VMs the checksum of the compressed `img.gz` file). A URL requires a checksum. Either `vm_disk` or the `deploy_vms_standalone_vms_disks_directory` fallback must provide a source. |
-| additional_disk    | No       | List of String or Dict |  | Additional disks to give to the VM. Each entry uses the same format as `vm_disk` (a path string, or a dict with `path` plus checksum keys; a URL requires a checksum) and may add an optional `label` (letters, digits, `_` and `-`). Each disk is staged as `<vm>_data_<index>.qcow2` (or `<vm>_data_<index>_<label>.qcow2`), so VMs sharing a source image never share the staged file, and attached as vdb, vdc, ... in list order. |
+| additional_disk    | No       | List of String or Dict |  | Additional disks to give to the VM. Each entry uses the same format as `vm_disk` (a path string, or a dict with `path` plus checksum keys; a URL requires a checksum) and may add the optional naming keys `autogenerate_disk_file_name` (boolean) and `label` (letters, digits, `_` and `-`). A disk is staged under the file name of its source; set `autogenerate_disk_file_name: true` to stage it as `<vm>_<label>.<ext>` instead, so VMs sharing a source image get their own copy. `label` is then required; without `autogenerate_disk_file_name` it is ignored. The disks are attached as vdb, vdc, ... in list order. |
 | vm_template        | Yes      | String |         | Path of the VM Libvirt XML file on the ansible machine. Warning, this must be a templated (jinja2) XML file                                                                                                                                                                                                                                                              |
 | force              | No       | Bool   | false   | Replace the VM if a VM with the same name is already deployed                                                                                                                                                                                                                                                                                                            |
 | disk_extract       | No       | Bool   | false   | Set to true if the disk is in `img.gz` (raw gzip compressed) format                                                                                                                                                                                                                                                                                                      |
@@ -82,6 +82,7 @@ VMs:
         - "../files/data.qcow2"
         - path: "https://images.example.com/seapath/data2.qcow2"
           sha256: "<sha256 hex digest of data2.qcow2>"
+          autogenerate_disk_file_name: true
           label: "drivers"
       force: true
       [...]
@@ -113,13 +114,14 @@ You can find an example of templated XML file in templates/vm/guest.xml.j2.
 
 ### Additional disks in a custom template
 
-`vm.additional_disk` holds the sources of the additional disks (control node paths, URLs or dicts with checksum and label, see below), not the files the VM runs on. For every VM that defines `additional_disk`, the role sets `vm.standalone_additional_disks`: a list of strings with one staged file name per `additional_disk` entry, in the same order. Each name is relative to the disk pool (`deploy_vms_standalone_disk_pool`) and follows `<vm>_data_<index>[_<label>].qcow2`, where `index` is the position of the entry in `additional_disk` and `label` its optional `label` key. For example
+`vm.additional_disk` holds the sources of the additional disks (control node paths, URLs or dicts with checksum and naming keys, see below), not the files the VM runs on. For every VM that defines `additional_disk`, the role sets `vm.standalone_additional_disks`: a list of strings with one staged file name per `additional_disk` entry, in the same order. Each name is relative to the disk pool (`deploy_vms_standalone_disk_pool`): the file name of the source (for a URL the last path segment), or `<vm>_<label>.<ext>` (`<ext>` taken from the source) when the entry sets `autogenerate_disk_file_name: true`. For example
 
 ```yaml
 additional_disk:
   - /srv/images/scada.qcow2
-  - path: https://mirror.example.com/historian.qcow2
+  - path: https://mirror.example.com/data-v2.qcow2
     sha256: "0123..."
+    autogenerate_disk_file_name: true
     label: historian
 ```
 
@@ -127,8 +129,8 @@ on the VM `vm1` yields
 
 ```yaml
 standalone_additional_disks:
-  - vm1_data_0.qcow2
-  - vm1_data_1_historian.qcow2
+  - scada.qcow2
+  - vm1_historian.qcow2
 ```
 
 A template attaches them the way `guest.xml.j2` does:

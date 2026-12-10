@@ -365,6 +365,7 @@
           - path: "{{ stage_vm_disk_test_local_disk }}"
             sha256: "{{ stage_vm_disk_test_sha256 }}"
             label: "scada-data"
+            autogenerate_disk_file_name: true
           - path: "{{ stage_vm_disk_test_remote_disk }}"
             sha256: "{{ stage_vm_disk_test_sha256 }}"
           - path: "{{ stage_vm_disk_test_remote_disk }}?token=xyz&expires=1#fragment"
@@ -381,10 +382,12 @@
           - stage_vm_disk_normalized_disks | length == 7
           - stage_vm_disk_normalized_disks[0].file == 'plain.qcow2'
           - stage_vm_disk_normalized_disks[0].label == ''
+          - not stage_vm_disk_normalized_disks[0].autogenerate_disk_file_name | bool
           - stage_vm_disk_normalized_disks[0].local_source == '../files/plain.qcow2'
           - stage_vm_disk_normalized_disks[0].remote_source == ''
           - stage_vm_disk_normalized_disks[0].checksum == {}
           - stage_vm_disk_normalized_disks[1].label == 'scada-data'
+          - stage_vm_disk_normalized_disks[1].autogenerate_disk_file_name | bool
           - stage_vm_disk_normalized_disks[1].local_source == stage_vm_disk_test_local_disk
           - stage_vm_disk_normalized_disks[1].remote_source == ''
           - stage_vm_disk_normalized_disks[1].checksum.sha256 == stage_vm_disk_test_sha256
@@ -438,6 +441,45 @@
         - name: Record the failure message
           ansible.builtin.set_fact:
             stage_vm_disk_test_invalid_label_failure: "{{ stage_vm_disk_test_failure_message }}"
+
+    - name: Attempt normalizing a disk entry with a non-boolean autogenerate_disk_file_name
+      block:
+        - name: Normalize a dict entry whose autogenerate_disk_file_name is a string
+          ansible.builtin.include_role:
+            name: stage_vm_disk
+            tasks_from: normalize
+          vars:
+            stage_vm_disk_label: normalize-non-boolean-autogenerate
+            stage_vm_disk_disks:
+              - path: "{{ stage_vm_disk_test_local_disk }}"
+                label: "scada-data"
+                autogenerate_disk_file_name: "always"
+        - name: Record unexpected success
+          ansible.builtin.set_fact:
+            stage_vm_disk_test_non_boolean_autogenerate_failure: ""
+      rescue:
+        - name: Record the failure message
+          ansible.builtin.set_fact:
+            stage_vm_disk_test_non_boolean_autogenerate_failure: "{{ stage_vm_disk_test_failure_message }}"
+
+    - name: Attempt normalizing a disk entry with autogenerate_disk_file_name but no label
+      block:
+        - name: Normalize a dict entry that autogenerates its file name without a label
+          ansible.builtin.include_role:
+            name: stage_vm_disk
+            tasks_from: normalize
+          vars:
+            stage_vm_disk_label: normalize-autogenerate-without-label
+            stage_vm_disk_disks:
+              - path: "{{ stage_vm_disk_test_local_disk }}"
+                autogenerate_disk_file_name: true
+        - name: Record unexpected success
+          ansible.builtin.set_fact:
+            stage_vm_disk_test_autogenerate_without_label_failure: ""
+      rescue:
+        - name: Record the failure message
+          ansible.builtin.set_fact:
+            stage_vm_disk_test_autogenerate_without_label_failure: "{{ stage_vm_disk_test_failure_message }}"
 
     - name: Attempt normalizing a remote disk entry without a checksum
       block:
@@ -495,6 +537,8 @@
           - "'set stage_vm_disk_destination' in stage_vm_disk_test_url_without_file_failure"
           - "'Invalid disk entry' in stage_vm_disk_test_invalid_entry_failure"
           - "'Invalid disk entry' in stage_vm_disk_test_invalid_label_failure"
+          - "'Invalid disk entry' in stage_vm_disk_test_non_boolean_autogenerate_failure"
+          - "'Invalid disk entry' in stage_vm_disk_test_autogenerate_without_label_failure"
           - "'Invalid disk entry' in stage_vm_disk_test_remote_nosum_entry_failure"
           - "'Invalid disk entry' in stage_vm_disk_test_empty_digest_entry_failure"
         fail_msg: >-
@@ -515,5 +559,7 @@
           URL without file name: '{{ stage_vm_disk_test_url_without_file_failure }}';
           invalid normalize entry: '{{ stage_vm_disk_test_invalid_entry_failure }}';
           invalid label: '{{ stage_vm_disk_test_invalid_label_failure }}';
+          non-boolean autogenerate_disk_file_name: '{{ stage_vm_disk_test_non_boolean_autogenerate_failure }}';
+          autogenerate_disk_file_name without label: '{{ stage_vm_disk_test_autogenerate_without_label_failure }}';
           normalized remote entry without checksum: '{{ stage_vm_disk_test_remote_nosum_entry_failure }}';
           normalized entry with empty digest: '{{ stage_vm_disk_test_empty_digest_entry_failure }}'.
