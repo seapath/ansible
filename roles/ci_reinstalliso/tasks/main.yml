@@ -29,9 +29,17 @@
   changed_when: true
   when: ci_reinstalliso_dvd_bootnum is defined
 
+# The disk is about to be wiped, so the machine is reset without killing
+# processes, unmounting or syncing. A shutdown blocks on a node that still
+# has an RBD image mapped once the other nodes, rebooted at the same time,
+# have taken the Ceph quorum down: writes to the image never complete and
+# only the reboot watchdog ends the shutdown. The reset is delayed so that
+# the command returns first: a reset under the running command would leave
+# the controller waiting on a dead ssh connection.
 - name: Reboot for ISO installation to happen
   ansible.builtin.reboot:
-    reboot_command: systemctl reboot --force
+    reboot_command: systemd-run --on-active=2 /bin/sh -c 'echo b > /proc/sysrq-trigger'
+    post_reboot_delay: 10
     reboot_timeout: 1500
 
 - name: Get root filesystem device
