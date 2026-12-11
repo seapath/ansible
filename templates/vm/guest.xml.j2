@@ -12,9 +12,19 @@
 {% set vm_features = vm.vm_features if "vm_features" in vm else [] %}
 {% set vm_legacy_bios = vm.legacy_bios if "legacy_bios" in vm else false %}
 {% set cpu_nb = (vm.cpuset | length) if vm.cpuset is defined else vm.nb_cpu | default(1) %}
+
 {% set pinned_devices = (vm.pci_passthrough | default([])) + (vm.bridges | default([])) %}
 {% set pinned_root_port_indexes = pinned_devices | selectattr("guest_address", "defined") | map(attribute="guest_address.bus") | map("int", base=16) | unique | sort %}
-{% for root_port_index in pinned_root_port_indexes if root_port_index < 1 %}{{ undef("guest_address.bus must name a pcie-root-port from 0x01 upwards; 0x00 is the pcie-root itself") }}{% endfor %}
+{% for root_port_index in pinned_root_port_indexes if root_port_index < 1 or root_port_index > 232 %}{{ undef("guest_address.bus must name a pcie-root-port from 0x01 to 0xe8, got " ~ ("0x%02x" | format(root_port_index))) }}{% endfor %}
+
+{# A guest only probes functions 1 to 7 of a slot when function 0 is present, so the port on function 0 is declared along with every pinned one. #}
+{% set function_zero_root_port_indexes = [] %}
+{% for root_port_index in pinned_root_port_indexes %}
+{%     set _ = function_zero_root_port_indexes.append(root_port_index - (root_port_index - 1) % 8) %}
+{% endfor %}
+{% set declared_root_port_indexes = (pinned_root_port_indexes + function_zero_root_port_indexes) | unique | sort %}
+
+{% macro root_port_pci_address(root_port_index) %}<address type="pci" domain="0x0000" bus="0x00" slot="{{ "0x%02x" | format(2 + (root_port_index - 1) // 8) }}" function="{{ "0x%x" | format((root_port_index - 1) % 8) }}"/>{% endmacro %}
 {% macro guest_pci_address(guest_address) %}<address type="pci" domain="{{ guest_address.domain | default('0x0000') }}" bus="{{ "0x%02x" | format(guest_address.bus | int(base=16)) }}" slot="{{ guest_address.slot | default('0x00') }}" function="{{ guest_address.function | default('0x0') }}"/>{% endmacro %}
 
 <domain type="{{ vm.vm_domain_type | default('kvm') }}">
@@ -246,9 +256,9 @@
 {%     endfor %}
 {% endif %}
         <controller type="pci" index="0" model="pcie-root" />
-{% for root_port_index in pinned_root_port_indexes %}
+{% for root_port_index in declared_root_port_indexes %}
         <controller type="pci" index="{{ root_port_index }}" model="pcie-root-port">
-            <address type="pci" domain="0x0000" bus="0x00" slot="{{ "0x%02x" | format(2 + (root_port_index - 1) // 8) }}" function="{{ "0x%x" | format((root_port_index - 1) % 8) }}"/>
+            {{ root_port_pci_address(root_port_index) }}
         </controller>
 {% endfor %}
         <serial type="pty">

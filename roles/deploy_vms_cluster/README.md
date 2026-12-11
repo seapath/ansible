@@ -176,10 +176,15 @@ that controller with an explicit address:
     function = (index - 1) % 8
 
 Eight root ports fit in a slot, so index 6 is `00:02.5`, index 8 is `00:02.7` and
-index 9 rolls over to `00:03.0`. The mapping is one to one and independent of
-everything else in the VM, which is especially important on Windows: device identity
-in the guest depends on this parent address. A Windows PCI instance ID ends in the
-parent's DevFn, `(slot << 3) | function`, so `00:02.5` yields `…&0&0015`.
+index 9 rolls over to `00:03.0`. The highest index that can be pinned, 232 (`0xe8`),
+is `00:1e.7`; slot `0x1f` belongs to the chipset. A guest only probes functions 1 to 7
+of a slot when function 0 is present, so the template also declares the port on
+function 0 of every slot it uses: pinning index 6 declares index 1 on `00:02.0` as
+well. Libvirt would have created that port anyway and may plug an unpinned device
+into it. The mapping is one to one and independent of everything else in the VM,
+which is especially important on Windows: device identity in the guest depends on
+this parent address. A Windows PCI instance ID ends in the parent's DevFn,
+`(slot << 3) | function`, so `00:02.5` yields `…&0&0015`.
 
 Left unpinned, libvirt hands out the next free root port at define time, and adding
 or removing any other device re-parents everything after it. A passed-through serial
