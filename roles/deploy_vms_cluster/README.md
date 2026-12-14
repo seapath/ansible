@@ -136,12 +136,12 @@ Below is a list of the VMs member variables that can be used with this XML file.
 |                 | bus              | Integer         |           | PCI bus of the device                                                                                                                               |
 |                 | slot             | Integer         |           | PCI slot of the device                                                                                                                              |
 |                 | function         | Integer         |           | PCI function of the device                                                                                                                          |
-|                 | guest_address    | Dict            |           | Optional guest address. `bus` selects the pcie-root-port to attach to, pinning where the guest sees the device across redeploys.                    |
+|                 | guest_address    | Dict            |           | Optional. `root_port_index` pins the pcie-root-port the device attaches to, keeping its place in the guest across redeploys.                        |
 | bridges         |                  | List of dicts   |           | List of Linux bridges to use. Each entry must define:                                                                                               |
 |                 | name             | String          |           | Name of the bridge to connect to                                                                                                                    |
 |                 | mac_address      | String          |           | Mac address of the virtual NIC of the VM on this bridge                                                                                             |
 |                 | rx_queue_size    | Integer         |           | Size of virtio receive ring for each queue (optional)                                                                                               |
-|                 | guest_address    | Dict            |           | Optional guest address, same keys as in `pci_passthrough`. Pins the NIC's pcie-root-port so the guest keeps its adapter identity.                   |
+|                 | guest_address    | Dict            |           | Optional, as in `pci_passthrough`. Pins the NIC's pcie-root-port so the guest keeps its adapter identity.                                           |
 | ovs             |                  | List of dicts   |           | List of OVS ports to use. Each element must contain:                                                                                                |
 |                 | ovs_port         | String          |           | OVS port to use for this interface                                                                                                                  |
 |                 | mac_address      | String          |           | Mac address of this interface                                                                                                                       |
@@ -164,13 +164,25 @@ the virtual CPU may keep features that block live migration.
 
 #### Pinning a device to a fixed guest PCI address
 
-`guest_address.bus` names the `pcie-root-port` a device attaches to. libvirt and QEMU
-use a device's `bus` value only to match it with the controller carrying the same
-`index`, never as an address in its own right, so `bus: "0x06"` reads as "attach to
-controller index 6" — it is not the bus number the guest firmware later enumerates.
-The value is read as hexadecimal, like `slot` and `function`, and rendered back in the
-canonical `0x` form, so `"10"` names port 16 and not port 10. The template declares
-that controller with an explicit address:
+`guest_address` takes two keys:
+
+| Key               | Type               | Meaning                                                                |
+|-------------------|--------------------|------------------------------------------------------------------------|
+| `root_port_index` | Integer, 1 to 232  | The `pcie-root-port` the device attaches to. Required.                 |
+| `function`        | Integer, 0 to 7    | The function the device takes behind that port. Optional, default 0.   |
+
+```yaml
+bridges:
+  - name: br0
+    mac_address: "52:54:00:aa:bb:06"
+    guest_address:
+      root_port_index: 6
+```
+
+`root_port_index` is the `index` of a libvirt controller and not an address: libvirt
+and QEMU use it only to connect the device to that port, and it is not the bus number
+the guest firmware later assigns to the device. What does reach the guest unchanged is
+the address of the port itself, and the template derives it from the index:
 
     slot     = 2 + (index - 1) // 8
     function = (index - 1) % 8
@@ -194,10 +206,26 @@ loses the network configuration bound to it.
 The bus number the guest reports is not pinned by this and stays firmware-assigned —
 a legacy-PCI bridge, such as the one the `i6300esb` watchdog pulls in, shifts it.
 
+`function` is only needed to keep several functions of one passed-through device
+together behind a single port: give the entries the same `root_port_index` and the
+functions 0, 1 and so on. A device on another function is rejected unless one sits on
+function 0 of the same port, because the guest would not find it, and so are two
+devices on the same function of one port. There is no `slot` key, since a root port
+has only slot 0 behind it, and no `domain` key, since a QEMU guest has only PCI
+domain 0.
+
+Both values must reach the template as integers. Depending on the ansible-core
+version, a Jinja expression for a single value yields a string, which is rejected.
+If required, computing the whole dictionary works on every version:
+
+```yaml
+guest_address: "{{ {'root_port_index': first_root_port_index + 1} }}"
+```
+
 **WARNING:** Only PCIe devices can be pinned. A legacy-PCI device does not fit into a
 `pcie-root-port` at all: libvirt inserts a `pcie-to-pci-bridge` for it and bumps the
-requested bus number by one while doing so, so a pin on such a device silently does
-not hold.
+requested index by one while doing so, so a pin on such a device silently does not
+hold.
 
 ## Example Playbook
 

@@ -13,19 +13,69 @@
 {% set vm_legacy_bios = vm.legacy_bios if "legacy_bios" in vm else false %}
 {% set cpu_nb = (vm.cpuset | length) if vm.cpuset is defined else vm.nb_cpu | default(1) %}
 
-{% set pinned_devices = (vm.pci_passthrough | default([])) + (vm.bridges | default([])) %}
-{% set pinned_root_port_indexes = pinned_devices | selectattr("guest_address", "defined") | map(attribute="guest_address.bus") | map("int", base=16) | unique | sort %}
-{% for root_port_index in pinned_root_port_indexes if root_port_index < 1 or root_port_index > 232 %}{{ undef("guest_address.bus must name a pcie-root-port from 0x01 to 0xe8, got " ~ ("0x%02x" | format(root_port_index))) }}{% endfor %}
+{% set pinned_guest_addresses = ( (vm.pci_passthrough | default([])) + (vm.bridges | default([])) )
+       | selectattr("guest_address", "defined")
+       | map(attribute="guest_address")
+       | list
+%}
+{% for guest_address in pinned_guest_addresses %}
+    {#- guest_address must be a dictionary. #}
+    {%- if guest_address is not mapping %}
+        {{- undef("guest_address must be a dictionary with 'root_port_index' and optionally 'function', got " ~ (guest_address | to_json)) }}
+    {%- endif %}
+
+    {#- Only the keys root_port_index and function are accepted. #}
+    {%- if guest_address | list | difference(["root_port_index", "function"]) %}
+        {{- undef("guest_address takes 'root_port_index' and 'function', got '" ~ (guest_address | list | join("', '")) ~ "'") }}
+    {%- endif %}
+
+    {#- root_port_index is required and must be an integer from 1 to 232. #}
+    {%- if guest_address.root_port_index | default(none) is not integer
+           or guest_address.root_port_index < 1
+           or guest_address.root_port_index > 232
+    %}
+        {{- undef("guest_address.root_port_index must be an integer from 1 to 232, got " ~ (guest_address.root_port_index | default(none) | to_json)) }}
+    {%- endif %}
+
+    {#- function is optional and must be an integer from 0 to 7. #}
+    {%- if guest_address.function is defined and (guest_address.function is not integer or guest_address.function < 0 or guest_address.function > 7) %}
+        {{- undef("guest_address.function must be an integer from 0 to 7, got " ~ (guest_address.function | to_json)) }}
+    {%- endif %}
+{% endfor %}
+
+{%- set root_port_indexes_with_device_on_function_zero =
+       (pinned_guest_addresses | rejectattr("function", "defined") | map(attribute="root_port_index") | list)
+       + (pinned_guest_addresses | selectattr("function", "defined") | selectattr("function", "eq", 0) | map(attribute="root_port_index") | list)
+%}
+{% set occupied_root_port_functions = [] %}
+{% for guest_address in pinned_guest_addresses %}
+    {#- A device on a function other than 0 needs a device on function 0 of the same port. #}
+    {%- if guest_address.root_port_index not in root_port_indexes_with_device_on_function_zero %}
+        {{- undef("guest_address.function " ~ guest_address.function ~ " on root port " ~ guest_address.root_port_index ~ " needs a device on function 0 of the same port, or the guest does not find it") }}
+    {%- endif %}
+
+    {#- No two devices may take the same function of one port. #}
+    {%- set root_port_function = (guest_address.root_port_index, guest_address.function | default(0)) %}
+    {%- if root_port_function in occupied_root_port_functions %}
+        {{- undef("guest_address: function " ~ root_port_function[1] ~ " on root port " ~ root_port_function[0] ~ " is taken by more than one device") }}
+    {%- endif %}
+    {%- set _ = occupied_root_port_functions.append(root_port_function) %}
+{% endfor %}
+{% set pinned_root_port_indexes = pinned_guest_addresses | map(attribute="root_port_index") | unique | sort %}
 
 {# A guest only probes functions 1 to 7 of a slot when function 0 is present, so the port on function 0 is declared along with every pinned one. #}
 {% set function_zero_root_port_indexes = [] %}
 {% for root_port_index in pinned_root_port_indexes %}
-{%     set _ = function_zero_root_port_indexes.append(root_port_index - (root_port_index - 1) % 8) %}
+    {%- set _ = function_zero_root_port_indexes.append(root_port_index - (root_port_index - 1) % 8) %}
 {% endfor %}
 {% set declared_root_port_indexes = (pinned_root_port_indexes + function_zero_root_port_indexes) | unique | sort %}
 
-{% macro root_port_pci_address(root_port_index) %}<address type="pci" domain="0x0000" bus="0x00" slot="{{ "0x%02x" | format(2 + (root_port_index - 1) // 8) }}" function="{{ "0x%x" | format((root_port_index - 1) % 8) }}"/>{% endmacro %}
-{% macro guest_pci_address(guest_address) %}<address type="pci" domain="{{ guest_address.domain | default('0x0000') }}" bus="{{ "0x%02x" | format(guest_address.bus | int(base=16)) }}" slot="{{ guest_address.slot | default('0x00') }}" function="{{ guest_address.function | default('0x0') }}"/>{% endmacro %}
+{% macro root_port_pci_address(root_port_index) -%}
+    <address type="pci" domain="0x0000" bus="0x00" slot="{{ "0x%02x" | format(2 + (root_port_index - 1) // 8) }}" function="{{ "0x%x" | format((root_port_index - 1) % 8) }}"/>
+{%- endmacro %}
+{% macro guest_pci_address(guest_address) -%}
+    <address type="pci" domain="0x0000" bus="{{ "0x%02x" | format(guest_address.root_port_index) }}" slot="0x00" function="{{ "0x%x" | format(guest_address.function | default(0)) }}"/>
+{%- endmacro %}
 
 <domain type="{{ vm.vm_domain_type | default('kvm') }}">
     <name>{{ vm.inventory_hostname }}</name>
