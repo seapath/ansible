@@ -156,11 +156,12 @@ Below is a list of the VMs member variables that can be used with this XML file.
 let the guest read time from the Hyper-V reference TSC page instead of trapping out to
 the ACPI PM timer, and it declares an explicit CPU topology. Without one libvirt gives
 each vCPU its own socket, and Windows client editions cap the socket count at two, so
-the remaining vCPUs stay unused. `hypervclock` requires `<hyperv mode="custom">`, and
-`migratable="on"` keeps live migration available by excluding `invtsc`. `rt` and
-`windows` can be set together: the enlightenments and `hypervclock` still apply, and
-only the `<cpu>` element comes from `rt`. That definition omits `migratable="on"`, so
-the virtual CPU may keep features that block live migration.
+the remaining vCPUs stay unused. `hypervclock` requires `<hyperv mode="custom">`. The
+CPU mode is `host-model`, as for guests without the feature. Live migration of Windows
+guests has not been tested. `rt` and `windows` can be set together: the enlightenments
+and `hypervclock` still apply, and only the `<cpu>` element comes from `rt`. That
+definition uses `host-passthrough`, which only migrates between hosts with identical
+CPUs.
 
 #### Pinning a device to a fixed guest PCI address
 
