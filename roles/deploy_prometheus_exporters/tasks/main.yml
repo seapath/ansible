@@ -184,7 +184,60 @@
         name: "{{ item }}"
         state: started
       loop: "{{ deploy_prometheus_exporters_exporters }}"
-      when: deploy_prometheus_exporters_manage_services | bool
+      # In check mode, the unit of a new exporter does not exist.
+      when:
+        - deploy_prometheus_exporters_manage_services | bool
+        - not ansible_check_mode
+
+    # `state: started` passes on a unit that systemd keeps restarting:
+    # between two attempts the unit is `activating`, which the module counts
+    # as running. Each exporter is read back until systemd reports it active.
+    - name: Wait for each exporter to run
+      ansible.builtin.command:
+        argv: [systemctl, show, --property=ActiveState, --value, "{{ item }}"]
+      loop: "{{ deploy_prometheus_exporters_exporters }}"
+      register: deploy_prometheus_exporters_states
+      # The last attempt ends the wait without failing the task, so that the
+      # tasks below name the exporters still down and say why.
+      until: >-
+        deploy_prometheus_exporters_states.stdout == 'active'
+        or deploy_prometheus_exporters_states.attempts >= deploy_prometheus_exporters_start_attempts
+      retries: "{{ deploy_prometheus_exporters_start_attempts }}"
+      delay: 3
+      changed_when: false
+      when:
+        - deploy_prometheus_exporters_manage_services | bool
+        - not ansible_check_mode
+
+    - name: Read the journal of the exporters that do not run
+      ansible.builtin.command:
+        # The unit's own output, podman's and the container's, without the
+        # lines systemd adds about stopping and restarting it.
+        argv: [journalctl, --unit, "{{ item.item }}", --identifier, "{{ item.item }}", --lines, "5", --no-pager, --output, cat]
+      loop: >-
+        {{
+          deploy_prometheus_exporters_states.results
+          | selectattr('stdout', 'defined')
+          | rejectattr('stdout', 'eq', 'active')
+          | list
+        }}
+      loop_control:
+        label: "{{ item.item }}"
+      register: deploy_prometheus_exporters_journals
+      changed_when: false
+
+    - name: Stop when an exporter does not run
+      ansible.builtin.assert:
+        that:
+          - deploy_prometheus_exporters_journals.results | length == 0
+        fail_msg: >-
+          {% for journal in deploy_prometheus_exporters_journals.results -%}
+          {{ journal.item.item }} did not reach the active state within
+          {{ deploy_prometheus_exporters_start_attempts * 3 }} seconds (it is
+          {{ journal.item.stdout }}). Its journal ends with:
+          {{ journal.stdout_lines | unique | join(' / ') }}
+          {% endfor -%}
+        quiet: true
 
     - name: Publish prometheus exporter services for cukinia tests
       when: deploy_prometheus_exporters_register_essential_services | bool
