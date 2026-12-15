@@ -134,7 +134,9 @@
             </stimer>
             <reset state="on" />
             <frequencies state="on" />
+{%     if "nested-hyperv" in vm_features %}
             <reenlightenment state="on" />
+{%     endif %}
             <tlbflush state="on" />
             <ipi state="on" />
         </hyperv>

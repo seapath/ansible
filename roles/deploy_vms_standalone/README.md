@@ -103,7 +103,7 @@ Below is a list of the VMs member variables that can be used with this XML file.
 | autostart       |                  | Bool            | true      | Set the VM to autostart on hypervisor boot                                                                                                          |
 | memory          |                  | Integer         | 2048      | RAM of the VM in MiB                                                                                                                                |
 | additional_disk |                  | List of strings |           | Additional disks to give to the VM. Each entry is a path to a qcow2 disk image. Device names (vdb, vdc, ...) are assigned automatically.            |
-| vm_features     |                  | List of strings |           | List of vm features to enable. Possible values are "rt", "isolated", "secure-boot", "dpdk", "memballoon", "graphic-console", "windows"              |
+| vm_features     |                  | List of strings |           | VM features to enable. Possible values are "rt", "isolated", "secure-boot", "dpdk", "memballoon", "graphic-console", "windows", "nested-hyperv"     |
 |                 | rt               |                 |           | Enable real time tweaks (priority, cgroup, scheduler, etc ...). Depends on `cpuset`                                                                 |
 |                 | isolated         |                 |           | Pin vCPU to hypervisor CPUs. Depends on `cpuset`                                                                                                    |
 |                 | secure-boot      |                 |           | Enable secure boot. Works only with EFI firmware                                                                                                    |
@@ -111,6 +111,7 @@ Below is a list of the VMs member variables that can be used with this XML file.
 |                 | memballoon       |                 |           | Enable memory ballooning for the VM.                                                                                                                |
 |                 | graphic-console  |                 |           | Add a graphic console (VNC) with video and tablet input to the VM                                                                                   |
 |                 | windows          |                 |           | Tune the VM for a Windows guest: Hyper-V enlightenments, `hypervclock` and an explicit CPU topology. With `rt`, the `<cpu>` element comes from `rt` |
+|                 | nested-hyperv    |                 |           | Tune a `windows` guest that runs Hyper-V itself, as VBS and Credential Guard do. Prevents live migration. Depends on `windows`                      |
 | legacy_bios     |                  | Bool            | false     | Use legacy BIOS firmware instead of EFI                                                                                                             |
 | graphics_listen |                  | String          | 127.0.0.1 | Address on which the VNC server listens. Depends on `graphic-console` in `vm_features`                                                              |
 | cpuset          |                  | List of int     |           | List of hypervisor CPU cores to use in the case of an isolated/RT VM                                                                                |
@@ -148,6 +149,16 @@ guests has not been tested. `rt` and `windows` can be set together: the enlighte
 and `hypervclock` still apply, and only the `<cpu>` element comes from `rt`. That
 definition uses `host-passthrough`, which only migrates between hosts with identical
 CPUs.
+
+`nested-hyperv` in `vm_features` adds the Hyper-V reenlightenment to a `windows`
+guest. Set it when the guest runs Hyper-V itself, as virtualization-based security
+(VBS) and Credential Guard do: without it such a guest takes a VM exit for every time
+query. `nested-hyperv` is off by default because the reenlightenment prevents live
+migration: QEMU additionally requires a fixed `tsc-frequency` for that, which this
+template does not set, and a target with the same TSC frequency or with TSC scaling.
+
+`nested-hyperv` does not control nested virtualization itself. Whether a guest can run
+its own hypervisor depends on the KVM configuration of the host.
 
 #### Pinning a device to a fixed guest PCI address
 
