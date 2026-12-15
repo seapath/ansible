@@ -36,7 +36,7 @@ standard SEAPATH `ip_addr` inventory variable.
 | `deploy_prometheus_exporters_ha_cluster_exporter_image` | No | String | see defaults | HA cluster exporter container image |
 | `deploy_prometheus_exporters_smartctl_exporter_image` | No | String | see defaults | smartctl exporter container image |
 | `deploy_prometheus_exporters_smartctl_interval` | No | String | `300s` | How often the smartctl exporter asks the disks, see below |
-| `deploy_prometheus_exporters_manage_services` | No | Boolean | `true` | Start systemd units and restart them on unit file changes |
+| `deploy_prometheus_exporters_manage_services` | No | Boolean | `true` | Look for the images, start systemd units and restart them on unit file changes |
 | `deploy_prometheus_exporters_lvm_enabled` | No | Boolean | `true` | Write the LVM metrics to the node exporter textfile collector, see below |
 | `deploy_prometheus_exporters_register_essential_services` | No | Boolean | `true` | Publish deployed services for cukinia tests |
 | `deploy_prometheus_exporters_libvirt_exporter_socket` | No | String | see vars | Host libvirt socket mounted in libvirt exporter |
@@ -50,6 +50,16 @@ related systemd unit are defined in `vars/<seapath_distro>.yml`. Override them
 per exporter with
 either `deploy_prometheus_exporters_images` or the dedicated `*_image`
 variables.
+
+### Images on an offline machine
+
+Before it changes anything, the role looks for the image of every exporter of
+the host and pulls the ones that are missing. When an image is neither on the
+machine nor pullable, the run stops there and names it, with every exporter
+still as it was. An offline machine needs each image loaded under the exact
+name its unit asks for: an image pulled from `docker.io` does not satisfy a
+unit that asks for `quay.io`, even when both registries publish the same
+build. `podman tag` gives a loaded image the name the unit expects.
 
 ### Supported exporters
 

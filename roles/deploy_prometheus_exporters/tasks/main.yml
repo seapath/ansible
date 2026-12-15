@@ -29,6 +29,67 @@
           insatomcat-exporter was renamed seapath-exporter: rename the key in
           deploy_prometheus_exporters_images.
 
+    # podman pulls a missing image when its unit starts, which is after the
+    # units of every exporter have been rewritten: an offline machine would
+    # stop there with some exporters moved and others failing. Every image is
+    # looked for here instead, before anything on the machine changes. When
+    # the role does not manage the services nothing is started, so nothing
+    # needs the images yet.
+    - name: Look for the exporter images
+      ansible.builtin.command:
+        argv: [podman, image, exists, "{{ item }}"]
+      loop: >-
+        {{
+          deploy_prometheus_exporters_exporters
+          | map('extract', deploy_prometheus_exporters_unit_images)
+          | unique
+          | list
+        }}
+      register: deploy_prometheus_exporters_image_presence
+      changed_when: false
+      failed_when: deploy_prometheus_exporters_image_presence.rc not in [0, 1]
+      when: deploy_prometheus_exporters_manage_services | bool
+
+    - name: Pull the exporter images this machine does not have
+      ansible.builtin.command:
+        argv: [podman, pull, "{{ item.item }}"]
+      loop: >-
+        {{
+          deploy_prometheus_exporters_image_presence.results
+          | selectattr('rc', 'defined')
+          | selectattr('rc', 'eq', 1)
+          | list
+        }}
+      loop_control:
+        label: "{{ item.item }}"
+      register: deploy_prometheus_exporters_image_pull
+      changed_when: deploy_prometheus_exporters_image_pull.rc == 0
+      # The next task fails instead, with every missing image in one message.
+      failed_when: false
+
+    - name: Stop before any change when an exporter image is missing
+      ansible.builtin.assert:
+        that:
+          - deploy_prometheus_exporters_missing_images | length == 0
+        fail_msg: >-
+          {% for pull in deploy_prometheus_exporters_missing_images -%}
+          {{ pull.item.item }} is not on this machine and podman could not
+          pull it: {{ pull.stderr_lines | last | default('no error output') }}.
+          {% endfor -%}
+          No exporter has been changed. Load each image under the exact name
+          above (podman load, or podman tag on a copy pulled under another
+          registry's name), or point deploy_prometheus_exporters_images at a
+          registry this machine reaches.
+        quiet: true
+      vars:
+        deploy_prometheus_exporters_missing_images: >-
+          {{
+            deploy_prometheus_exporters_image_pull.results | default([])
+            | selectattr('rc', 'defined')
+            | rejectattr('rc', 'eq', 0)
+            | list
+          }}
+
     # Its unit held the port the seapath-exporter unit now binds, so it is
     # stopped before the new unit starts.
     - name: Look for the former insatomcat-exporter unit
