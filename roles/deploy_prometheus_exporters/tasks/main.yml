@@ -111,6 +111,42 @@
             state: absent
           notify: Reload systemd after exporter container unit changes
 
+    # An exporter taken out of the list keeps its unit otherwise, and keeps
+    # running, or failing, on a machine that no longer asks for it.
+    - name: Look for the units of exporters this machine no longer runs
+      ansible.builtin.stat:
+        path: "/etc/containers/systemd/{{ item }}.container"
+      loop: >-
+        {{
+          deploy_prometheus_exporters_supported_exporters
+          | difference(deploy_prometheus_exporters_exporters)
+        }}
+      register: deploy_prometheus_exporters_dropped_units
+
+    - name: Stop the exporters this machine no longer runs
+      ansible.builtin.systemd:
+        name: "{{ item.item }}"
+        state: stopped
+      loop: "{{ deploy_prometheus_exporters_dropped_units.results | selectattr('stat.exists') | list }}"
+      loop_control:
+        label: "{{ item.item }}"
+      register: deploy_prometheus_exporters_stop
+      # A unit file systemd has not loaded yet has nothing to stop. Any other
+      # failure would leave the container running with no unit to manage it.
+      failed_when:
+        - deploy_prometheus_exporters_stop is failed
+        - "'Could not find the requested service' not in deploy_prometheus_exporters_stop.msg | default('')"
+      when: deploy_prometheus_exporters_manage_services | bool
+
+    - name: Remove the units of the exporters this machine no longer runs
+      ansible.builtin.file:
+        path: "{{ item.stat.path }}"
+        state: absent
+      loop: "{{ deploy_prometheus_exporters_dropped_units.results | selectattr('stat.exists') | list }}"
+      loop_control:
+        label: "{{ item.item }}"
+      notify: Reload systemd after exporter container unit changes
+
     - name: Ensure node exporter textfile collector directory exists
       ansible.builtin.file:
         path: /var/lib/prometheus/node_exporter

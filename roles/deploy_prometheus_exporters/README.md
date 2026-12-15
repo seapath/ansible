@@ -96,6 +96,11 @@ Examples:
 The mapping is defined in `vars/main.yml` as
 `deploy_prometheus_exporters_group_exporters`.
 
+An exporter that leaves the list of a host, because the list was overridden
+or the host changed groups, is stopped and its unit removed on the next run.
+Setting `deploy_prometheus_exporters_enabled` to `false` removes nothing: on
+Yocto the image itself may ship the exporters.
+
 ### Libvirt socket paths per flavor
 
 | Flavor | Libvirt exporter socket | SEAPATH exporter libvirt socket | systemd unit |
