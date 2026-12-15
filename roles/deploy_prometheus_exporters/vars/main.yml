@@ -17,6 +17,15 @@ deploy_prometheus_exporters_default_images:
   ha_cluster_exporter: docker.io/insatomcat/ha-cluster-exporter:0.0.1
   smartctl-exporter: quay.io/prometheuscommunity/smartctl-exporter:v0.14.0
 
+# The image each exporter's unit runs, as its template names it.
+deploy_prometheus_exporters_unit_images:
+  node-exporter: "{{ deploy_prometheus_exporters_node_exporter_image }}"
+  podman-exporter: "{{ deploy_prometheus_exporters_podman_exporter_image }}"
+  libvirt-exporter: "{{ deploy_prometheus_exporters_libvirt_exporter_image }}"
+  seapath-exporter: "{{ deploy_prometheus_exporters_seapath_exporter_image }}"
+  ha_cluster_exporter: "{{ deploy_prometheus_exporters_ha_cluster_exporter_image }}"
+  smartctl-exporter: "{{ deploy_prometheus_exporters_smartctl_exporter_image }}"
+
 deploy_prometheus_exporters_group_exporters:
   # The machines of a cluster and the hypervisors are the physical ones: the
   # smartctl exporter is in both lists, for an observer and for a standalone
