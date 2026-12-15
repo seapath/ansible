@@ -26,6 +26,10 @@ deploy_prometheus_exporters_unit_images:
   ha_cluster_exporter: "{{ deploy_prometheus_exporters_ha_cluster_exporter_image }}"
   smartctl-exporter: "{{ deploy_prometheus_exporters_smartctl_exporter_image }}"
 
+# How many times, three seconds apart, an exporter is read back before the
+# run stops on it. An exporter whose image is there starts in a second.
+deploy_prometheus_exporters_start_attempts: 10
+
 deploy_prometheus_exporters_group_exporters:
   # The machines of a cluster and the hypervisors are the physical ones: the
   # smartctl exporter is in both lists, for an observer and for a standalone
