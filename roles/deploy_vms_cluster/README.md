@@ -176,6 +176,12 @@ its own hypervisor depends on the KVM configuration of the host.
 
 #### Pinning a device to a fixed guest PCI address
 
+`guest_address` is supported on entries of `pci_passthrough` and `bridges` only. All
+other devices, such as `ovs`, `dpdk`, `direct_interfaces` and `sriov` interfaces and the
+virtio disks, cannot be pinned: libvirt assigns their root ports, so their guest PCI
+address can change when devices are added or removed. A `guest_address` on an `ovs`,
+`dpdk` or `direct_interfaces` entry is ignored without an error.
+
 `guest_address` takes two keys:
 
 | Key               | Type               | Meaning                                                                |
