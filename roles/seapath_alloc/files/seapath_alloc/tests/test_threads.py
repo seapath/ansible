@@ -84,6 +84,9 @@ def test_find_qemu_pid_skips_processes_that_are_not_qemu(tmp_path):
     (other / "cmdline").write_bytes(b"/usr/bin/sleep\x00guest=vm\x00")
 
     assert find_qemu_pid("vm", proc) == 1000
+    # Without the QEMU process, whichever the glob lists first, it is read.
+    (tmp_path / "proc" / "1000" / "cmdline").unlink()
+    assert find_qemu_pid("vm", proc) is None
 
 
 def test_find_qemu_pid_skips_a_process_that_exited(tmp_path):
@@ -93,6 +96,7 @@ def test_find_qemu_pid_skips_a_process_that_exited(tmp_path):
     (tmp_path / "proc" / "999").mkdir(parents=True)
 
     assert find_qemu_pid("vm", proc) == 1000
+    assert find_qemu_pid("absent", proc) is None
 
 
 def test_find_qemu_pid_on_an_empty_proc(tmp_path):
