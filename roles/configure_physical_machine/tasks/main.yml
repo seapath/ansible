@@ -12,6 +12,8 @@
 
 - name: Apply sysctl configurations
   ansible.builtin.import_tasks: sysctl.yml
+- name: Apply swap and tmpfs configurations
+  ansible.builtin.import_tasks: memory.yml
 - name: Install SEAPATH python modules
   ansible.builtin.import_tasks: python.yml
 - name: Apply chrony configurations
