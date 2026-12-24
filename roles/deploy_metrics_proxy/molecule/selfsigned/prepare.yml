@@ -1,0 +1,38 @@
+# Copyright (C) 2026 RTE
+# SPDX-License-Identifier: Apache-2.0
+---
+- name: Prepare test environment (Debian 13)
+  hosts: all
+  become: true
+  gather_facts: false
+
+  tasks:
+    - name: Install podman and openssl
+      ansible.builtin.apt:
+        name:
+          - podman
+          - openssl
+        state: present
+        update_cache: true
+
+    - name: Ensure quadlet directory exists
+      ansible.builtin.file:
+        path: /etc/containers/systemd
+        state: directory
+        mode: "0755"
+
+    - name: Create the certificate directory of an earlier run
+      ansible.builtin.file:
+        path: /etc/seapath-metrics-proxy/cert.d
+        state: directory
+        mode: "0700"
+
+    # Valid for years, but for another address: the role must sign a new one.
+    - name: Leave a certificate signed for the former address of the node
+      ansible.builtin.command:
+        cmd: >-
+          openssl req -x509 -nodes -newkey rsa:2048 -days 3650 -subj /CN=lonely
+          -addext subjectAltName=IP:10.10.10.99
+          -keyout /etc/seapath-metrics-proxy/cert.d/serverkey.pem
+          -out /etc/seapath-metrics-proxy/cert.d/servercert.pem
+        creates: /etc/seapath-metrics-proxy/cert.d/servercert.pem

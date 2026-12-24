@@ -1,0 +1,42 @@
+# Copyright (C) 2026 RTE
+# SPDX-License-Identifier: Apache-2.0
+---
+dependency:
+  name: galaxy
+
+driver:
+  name: podman
+
+platforms:
+  - name: lonely
+    image: docker.io/geerlingguy/docker-debian13-ansible:latest
+    privileged: true
+    command: /sbin/init
+    volumes:
+      - /sys/fs/cgroup:/sys/fs/cgroup:rw
+
+provisioner:
+  name: ansible
+  config_options:
+    defaults:
+      roles_path: "${MOLECULE_PROJECT_DIRECTORY}/.."
+  playbooks:
+    prepare: prepare.yml
+    converge: converge.yml
+    verify: verify.yml
+  inventory:
+    host_vars:
+      lonely:
+        seapath_distro: Debian
+        ip_addr: 10.10.10.11
+        # Every CPU above 0, whatever the machine running the test has.
+        isolcpus: 1-1023
+        deploy_metrics_proxy_enabled: true
+        deploy_metrics_proxy_manage_services: false
+        # No certificate given: the node signs its own.
+        deploy_metrics_proxy_exporters:
+          - node-exporter
+        deploy_metrics_proxy_serve_ceph: false
+
+verifier:
+  name: ansible

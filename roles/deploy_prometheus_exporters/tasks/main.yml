@@ -29,6 +29,24 @@
           insatomcat-exporter was renamed seapath-exporter: rename the key in
           deploy_prometheus_exporters_images.
 
+    # With the metrics proxy turned on, deploy_metrics_proxy runs first and
+    # works out on its own which exporters it serves. An exporter it left out
+    # would move to the loopback with no route to it, and nothing would fail.
+    - name: Check the metrics proxy serves every exporter moving behind it
+      ansible.builtin.assert:
+        that:
+          - deploy_prometheus_exporters_exporters | difference(deploy_metrics_proxy_served_exporters) | length == 0
+        fail_msg: >-
+          The metrics proxy of this machine does not serve
+          {{ deploy_prometheus_exporters_exporters | difference(deploy_metrics_proxy_served_exporters) | join(', ') }},
+          which would become unreachable on the loopback.
+          deploy_metrics_proxy_group_exporters has fallen out of step with
+          deploy_prometheus_exporters_group_exporters.
+        quiet: true
+      when:
+        - deploy_prometheus_exporters_listen_address in ['127.0.0.1', 'localhost', '::1']
+        - deploy_metrics_proxy_served_exporters is defined
+
     # podman pulls a missing image when its unit starts, which is after the
     # units of every exporter have been rewritten: an offline machine would
     # stop there with some exporters moved and others failing. Every image is
