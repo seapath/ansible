@@ -18,7 +18,10 @@
       | map(attribute='item')
       | list
     }}
-  when: deploy_prometheus_exporters_manage_services | bool
+  # In check mode, the unit of a new exporter does not exist.
+  when:
+    - deploy_prometheus_exporters_manage_services | bool
+    - not ansible_check_mode
 
 - name: Restart the LVM metrics timer
   ansible.builtin.systemd:

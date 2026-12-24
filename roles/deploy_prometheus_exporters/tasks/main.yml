@@ -29,6 +29,67 @@
           insatomcat-exporter was renamed seapath-exporter: rename the key in
           deploy_prometheus_exporters_images.
 
+    # podman pulls a missing image when its unit starts, which is after the
+    # units of every exporter have been rewritten: an offline machine would
+    # stop there with some exporters moved and others failing. Every image is
+    # looked for here instead, before anything on the machine changes. When
+    # the role does not manage the services nothing is started, so nothing
+    # needs the images yet.
+    - name: Look for the exporter images
+      ansible.builtin.command:
+        argv: [podman, image, exists, "{{ item }}"]
+      loop: >-
+        {{
+          deploy_prometheus_exporters_exporters
+          | map('extract', deploy_prometheus_exporters_unit_images)
+          | unique
+          | list
+        }}
+      register: deploy_prometheus_exporters_image_presence
+      changed_when: false
+      failed_when: deploy_prometheus_exporters_image_presence.rc not in [0, 1]
+      when: deploy_prometheus_exporters_manage_services | bool
+
+    - name: Pull the exporter images this machine does not have
+      ansible.builtin.command:
+        argv: [podman, pull, "{{ item.item }}"]
+      loop: >-
+        {{
+          deploy_prometheus_exporters_image_presence.results
+          | selectattr('rc', 'defined')
+          | selectattr('rc', 'eq', 1)
+          | list
+        }}
+      loop_control:
+        label: "{{ item.item }}"
+      register: deploy_prometheus_exporters_image_pull
+      changed_when: deploy_prometheus_exporters_image_pull.rc == 0
+      # The next task fails instead, with every missing image in one message.
+      failed_when: false
+
+    - name: Stop before any change when an exporter image is missing
+      ansible.builtin.assert:
+        that:
+          - deploy_prometheus_exporters_missing_images | length == 0
+        fail_msg: >-
+          {% for pull in deploy_prometheus_exporters_missing_images -%}
+          {{ pull.item.item }} is not on this machine and podman could not
+          pull it: {{ pull.stderr_lines | last | default('no error output') }}.
+          {% endfor -%}
+          No exporter has been changed. Load each image under the exact name
+          above (podman load, or podman tag on a copy pulled under another
+          registry's name), or point deploy_prometheus_exporters_images at a
+          registry this machine reaches.
+        quiet: true
+      vars:
+        deploy_prometheus_exporters_missing_images: >-
+          {{
+            deploy_prometheus_exporters_image_pull.results | default([])
+            | selectattr('rc', 'defined')
+            | rejectattr('rc', 'eq', 0)
+            | list
+          }}
+
     # Its unit held the port the seapath-exporter unit now binds, so it is
     # stopped before the new unit starts.
     - name: Look for the former insatomcat-exporter unit
@@ -49,6 +110,42 @@
             path: /etc/containers/systemd/insatomcat-exporter.container
             state: absent
           notify: Reload systemd after exporter container unit changes
+
+    # An exporter taken out of the list keeps its unit otherwise, and keeps
+    # running, or failing, on a machine that no longer asks for it.
+    - name: Look for the units of exporters this machine no longer runs
+      ansible.builtin.stat:
+        path: "/etc/containers/systemd/{{ item }}.container"
+      loop: >-
+        {{
+          deploy_prometheus_exporters_supported_exporters
+          | difference(deploy_prometheus_exporters_exporters)
+        }}
+      register: deploy_prometheus_exporters_dropped_units
+
+    - name: Stop the exporters this machine no longer runs
+      ansible.builtin.systemd:
+        name: "{{ item.item }}"
+        state: stopped
+      loop: "{{ deploy_prometheus_exporters_dropped_units.results | selectattr('stat.exists') | list }}"
+      loop_control:
+        label: "{{ item.item }}"
+      register: deploy_prometheus_exporters_stop
+      # A unit file systemd has not loaded yet has nothing to stop. Any other
+      # failure would leave the container running with no unit to manage it.
+      failed_when:
+        - deploy_prometheus_exporters_stop is failed
+        - "'Could not find the requested service' not in deploy_prometheus_exporters_stop.msg | default('')"
+      when: deploy_prometheus_exporters_manage_services | bool
+
+    - name: Remove the units of the exporters this machine no longer runs
+      ansible.builtin.file:
+        path: "{{ item.stat.path }}"
+        state: absent
+      loop: "{{ deploy_prometheus_exporters_dropped_units.results | selectattr('stat.exists') | list }}"
+      loop_control:
+        label: "{{ item.item }}"
+      notify: Reload systemd after exporter container unit changes
 
     - name: Ensure node exporter textfile collector directory exists
       ansible.builtin.file:
@@ -123,7 +220,60 @@
         name: "{{ item }}"
         state: started
       loop: "{{ deploy_prometheus_exporters_exporters }}"
-      when: deploy_prometheus_exporters_manage_services | bool
+      # In check mode, the unit of a new exporter does not exist.
+      when:
+        - deploy_prometheus_exporters_manage_services | bool
+        - not ansible_check_mode
+
+    # `state: started` passes on a unit that systemd keeps restarting:
+    # between two attempts the unit is `activating`, which the module counts
+    # as running. Each exporter is read back until systemd reports it active.
+    - name: Wait for each exporter to run
+      ansible.builtin.command:
+        argv: [systemctl, show, --property=ActiveState, --value, "{{ item }}"]
+      loop: "{{ deploy_prometheus_exporters_exporters }}"
+      register: deploy_prometheus_exporters_states
+      # The last attempt ends the wait without failing the task, so that the
+      # tasks below name the exporters still down and say why.
+      until: >-
+        deploy_prometheus_exporters_states.stdout == 'active'
+        or deploy_prometheus_exporters_states.attempts >= deploy_prometheus_exporters_start_attempts
+      retries: "{{ deploy_prometheus_exporters_start_attempts }}"
+      delay: 3
+      changed_when: false
+      when:
+        - deploy_prometheus_exporters_manage_services | bool
+        - not ansible_check_mode
+
+    - name: Read the journal of the exporters that do not run
+      ansible.builtin.command:
+        # The unit's own output, podman's and the container's, without the
+        # lines systemd adds about stopping and restarting it.
+        argv: [journalctl, --unit, "{{ item.item }}", --identifier, "{{ item.item }}", --lines, "5", --no-pager, --output, cat]
+      loop: >-
+        {{
+          deploy_prometheus_exporters_states.results
+          | selectattr('stdout', 'defined')
+          | rejectattr('stdout', 'eq', 'active')
+          | list
+        }}
+      loop_control:
+        label: "{{ item.item }}"
+      register: deploy_prometheus_exporters_journals
+      changed_when: false
+
+    - name: Stop when an exporter does not run
+      ansible.builtin.assert:
+        that:
+          - deploy_prometheus_exporters_journals.results | length == 0
+        fail_msg: >-
+          {% for journal in deploy_prometheus_exporters_journals.results -%}
+          {{ journal.item.item }} did not reach the active state within
+          {{ deploy_prometheus_exporters_start_attempts * 3 }} seconds (it is
+          {{ journal.item.stdout }}). Its journal ends with:
+          {{ journal.stdout_lines | unique | join(' / ') }}
+          {% endfor -%}
+        quiet: true
 
     - name: Publish prometheus exporter services for cukinia tests
       when: deploy_prometheus_exporters_register_essential_services | bool

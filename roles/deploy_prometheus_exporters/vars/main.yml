@@ -7,6 +7,7 @@ deploy_prometheus_exporters_supported_exporters:
   - libvirt-exporter
   - seapath-exporter
   - ha_cluster_exporter
+  - smartctl-exporter
 
 deploy_prometheus_exporters_default_images:
   node-exporter: quay.io/prometheus/node-exporter:latest
@@ -14,14 +15,33 @@ deploy_prometheus_exporters_default_images:
   libvirt-exporter: ghcr.io/inovex/prometheus-libvirt-exporter:2.3.1
   seapath-exporter: ghcr.io/seapath/seapath-exporter:0.1.0
   ha_cluster_exporter: docker.io/insatomcat/ha-cluster-exporter:0.0.1
+  smartctl-exporter: quay.io/prometheuscommunity/smartctl-exporter:v0.14.0
+
+# The image each exporter's unit runs, as its template names it.
+deploy_prometheus_exporters_unit_images:
+  node-exporter: "{{ deploy_prometheus_exporters_node_exporter_image }}"
+  podman-exporter: "{{ deploy_prometheus_exporters_podman_exporter_image }}"
+  libvirt-exporter: "{{ deploy_prometheus_exporters_libvirt_exporter_image }}"
+  seapath-exporter: "{{ deploy_prometheus_exporters_seapath_exporter_image }}"
+  ha_cluster_exporter: "{{ deploy_prometheus_exporters_ha_cluster_exporter_image }}"
+  smartctl-exporter: "{{ deploy_prometheus_exporters_smartctl_exporter_image }}"
+
+# How many times, three seconds apart, an exporter is read back before the
+# run stops on it. An exporter whose image is there starts in a second.
+deploy_prometheus_exporters_start_attempts: 10
 
 deploy_prometheus_exporters_group_exporters:
+  # The machines of a cluster and the hypervisors are the physical ones: the
+  # smartctl exporter is in both lists, for an observer and for a standalone
+  # hypervisor.
   cluster_machines:
     - ha_cluster_exporter
+    - smartctl-exporter
   hypervisors:
     - podman-exporter
     - libvirt-exporter
     - seapath-exporter
+    - smartctl-exporter
 
 deploy_prometheus_exporters_lvm_deployed: >-
   {{
