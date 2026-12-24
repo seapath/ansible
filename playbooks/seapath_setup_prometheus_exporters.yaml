@@ -9,4 +9,21 @@
   become: true
   roles:
     - detect_seapath_distro
-    - deploy_prometheus_exporters
+  tasks:
+    # Each exporter stays reachable while the metrics proxy is turned on or
+    # off: on the administration address, or through the proxy. So the proxy
+    # comes up before the exporters move to the loopback behind it, and goes
+    # away only once they are back on the administration address. Without
+    # deploy_metrics_proxy_enabled, the proxy role only removes a proxy it
+    # finds.
+    - name: Deploy the exporters and the metrics proxy, in the order that keeps them reachable
+      ansible.builtin.include_role:
+        name: "{{ seapath_metrics_role }}"
+      loop: >-
+        {{
+          ['deploy_metrics_proxy', 'deploy_prometheus_exporters']
+          if deploy_metrics_proxy_enabled | default(false) | bool
+          else ['deploy_prometheus_exporters', 'deploy_metrics_proxy']
+        }}
+      loop_control:
+        loop_var: seapath_metrics_role

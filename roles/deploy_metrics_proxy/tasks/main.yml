@@ -1,0 +1,426 @@
+# Copyright (C) 2026 RTE
+# SPDX-License-Identifier: Apache-2.0
+---
+- name: Deploy the metrics proxy
+  when: deploy_metrics_proxy_enabled | bool
+  block:
+    - name: Check every exporter of this host has a known endpoint
+      ansible.builtin.assert:
+        that:
+          - deploy_metrics_proxy_exporters | length > 0
+          - deploy_metrics_proxy_exporters
+            | difference(deploy_metrics_proxy_target_map.keys() | list)
+            | length == 0
+        fail_msg: >-
+          No endpoint is known for
+          {{ deploy_metrics_proxy_exporters
+             | difference(deploy_metrics_proxy_target_map.keys() | list)
+             | join(', ') }}.
+          An exporter this proxy has no route for would become unreachable
+          the moment the exporters move to the loopback, without anything
+          failing. Add it to deploy_metrics_proxy_target_map.
+
+    - name: Check the certificate and its key are given together
+      ansible.builtin.assert:
+        that:
+          - (deploy_metrics_proxy_tls_cert is defined) == (deploy_metrics_proxy_tls_key is defined)
+        fail_msg: >-
+          deploy_metrics_proxy_tls_cert and deploy_metrics_proxy_tls_key go
+          together, and only one of them is set.
+        quiet: true
+
+    # Either a certificate is given, or the node signs its own. Both end up in
+    # the same two files, so everything downstream reads one flag.
+    - name: Decide what serves the TLS endpoint of this node
+      ansible.builtin.set_fact:
+        deploy_metrics_proxy_tls_provided: >-
+          {{
+            deploy_metrics_proxy_tls_cert is defined
+            and deploy_metrics_proxy_tls_key is defined
+          }}
+        deploy_metrics_proxy_tls_enabled: >-
+          {{
+            (
+              deploy_metrics_proxy_tls_cert is defined
+              and deploy_metrics_proxy_tls_key is defined
+            )
+            or deploy_metrics_proxy_tls_self_signed | bool
+          }}
+
+    - name: Refuse to serve the metrics of this node in the clear
+      ansible.builtin.assert:
+        that:
+          - deploy_metrics_proxy_tls_enabled | bool
+        fail_msg: >-
+          The proxy would serve the metrics over plain HTTP on
+          {{ deploy_metrics_proxy_listen_address }}: give it a certificate
+          (deploy_metrics_proxy_tls_cert and deploy_metrics_proxy_tls_key), or
+          leave deploy_metrics_proxy_tls_self_signed on.
+      when: deploy_metrics_proxy_listen_address not in ['127.0.0.1', 'localhost', '::1']
+
+    # podman would pull a missing image only when the unit starts. The proxy
+    # comes up before the exporters move behind it, so a missing image stops
+    # the run here with every exporter still where it was.
+    - name: Look for the proxy image
+      ansible.builtin.command:
+        argv: [podman, image, exists, "{{ deploy_metrics_proxy_image }}"]
+      register: deploy_metrics_proxy_image_presence
+      changed_when: false
+      failed_when: deploy_metrics_proxy_image_presence.rc not in [0, 1]
+      when: deploy_metrics_proxy_manage_services | bool
+
+    - name: Pull the proxy image
+      ansible.builtin.command:
+        argv: [podman, pull, "{{ deploy_metrics_proxy_image }}"]
+      register: deploy_metrics_proxy_image_pull
+      changed_when: deploy_metrics_proxy_image_pull.rc == 0
+      # The next task fails instead, with a message that says what to do.
+      failed_when: false
+      when:
+        - deploy_metrics_proxy_manage_services | bool
+        - deploy_metrics_proxy_image_presence.rc == 1
+
+    - name: Stop before any change when the proxy image is missing
+      ansible.builtin.assert:
+        that:
+          - deploy_metrics_proxy_image_pull is skipped or deploy_metrics_proxy_image_pull.rc == 0
+        fail_msg: >-
+          {{ deploy_metrics_proxy_image }} is not on this machine and podman
+          could not pull it:
+          {{ deploy_metrics_proxy_image_pull.stderr_lines | default([]) | last | default('no error output') }}.
+          Neither the proxy nor the exporters have been changed. Load the
+          image under this exact name (podman load, or podman tag on a copy
+          pulled under another name), or point deploy_metrics_proxy_image at a
+          registry this machine reaches.
+        quiet: true
+
+    # The names are kept as a fact for deploy_prometheus_exporters, which runs
+    # after this role when the proxy is turned on, and checks that every
+    # exporter it moves to the loopback is one of them.
+    - name: List the exporters this proxy serves
+      ansible.builtin.set_fact:
+        deploy_metrics_proxy_served_exporters: "{{ deploy_metrics_proxy_exporters }}"
+        deploy_metrics_proxy_routes: >-
+          {{
+            (
+              deploy_metrics_proxy_exporters
+              | map('extract', deploy_metrics_proxy_target_map)
+              | list
+            )
+            + (
+              [{'job': deploy_metrics_proxy_ceph_job,
+                'port': deploy_metrics_proxy_ceph_port}]
+              if deploy_metrics_proxy_serve_ceph | bool
+              else []
+            )
+          }}
+
+    - name: Read the CPUs this machine has
+      ansible.builtin.slurp:
+        src: /sys/devices/system/cpu/present
+      register: deploy_metrics_proxy_present_cpus
+      when:
+        - not deploy_metrics_proxy_cpu_affinity
+        - isolcpus is defined
+
+    - name: Compute the housekeeping CPUs, the complement of isolcpus
+      ansible.builtin.set_fact:
+        deploy_metrics_proxy_cpu_affinity: >-
+          {% set isolated = [] %}
+          {%- for part in (isolcpus | replace(' ', '')).split(',') if part -%}
+          {%- set bounds = part.split('-') -%}
+          {%- set _ = isolated.extend(range(bounds[0] | int, bounds[-1] | int + 1)) -%}
+          {%- endfor -%}
+          {{ range(0, ((deploy_metrics_proxy_present_cpus.content | b64decode | trim).split('-')[-1] | int) + 1)
+             | difference(isolated) | sort | join(',') }}
+      when:
+        - not deploy_metrics_proxy_cpu_affinity
+        - isolcpus is defined
+
+    - name: Create the proxy configuration directory
+      ansible.builtin.file:
+        path: "{{ deploy_metrics_proxy_config_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the TLS material of the proxy
+      when: deploy_metrics_proxy_tls_enabled | bool
+      block:
+        - name: Create the proxy certificate directory
+          ansible.builtin.file:
+            path: "{{ deploy_metrics_proxy_tls_dir }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+
+        - name: Copy the proxy certificate
+          ansible.builtin.copy:
+            src: "{{ deploy_metrics_proxy_tls_cert }}"
+            dest: "{{ deploy_metrics_proxy_tls_dir }}/servercert.pem"
+            owner: root
+            group: root
+            mode: "0644"
+          when: deploy_metrics_proxy_tls_provided | bool
+          notify: Restart the metrics proxy
+
+        - name: Copy the proxy key
+          ansible.builtin.copy:
+            src: "{{ deploy_metrics_proxy_tls_key }}"
+            dest: "{{ deploy_metrics_proxy_tls_dir }}/serverkey.pem"
+            owner: root
+            group: root
+            mode: "0600"
+          when: deploy_metrics_proxy_tls_provided | bool
+          notify: Restart the metrics proxy
+
+        - name: Sign the certificate of this node when none is given
+          when: not deploy_metrics_proxy_tls_provided | bool
+          block:
+            # Fails on a missing certificate as well as on one about to expire.
+            - name: Look for a certificate that is still valid
+              ansible.builtin.command:
+                cmd: >-
+                  openssl x509 -noout
+                  -checkend {{ deploy_metrics_proxy_tls_renew_before_days | int * 86400 }}
+                  -in {{ deploy_metrics_proxy_tls_dir }}/servercert.pem
+              register: deploy_metrics_proxy_cert_validity
+              failed_when: false
+              changed_when: false
+              check_mode: false
+
+            # The exit status tells a match from a mismatch only on recent
+            # OpenSSL versions, the output on all of them.
+            - name: Check that it covers the address of the endpoint
+              ansible.builtin.command:
+                cmd: >-
+                  openssl x509 -noout
+                  -checkip {{ deploy_metrics_proxy_listen_address }}
+                  -in {{ deploy_metrics_proxy_tls_dir }}/servercert.pem
+              register: deploy_metrics_proxy_cert_address
+              failed_when: false
+              changed_when: false
+              check_mode: false
+
+            # The address is in the subjectAltName: a scraper checks the
+            # address it connected to against that field only.
+            - name: Sign the certificate of this node
+              ansible.builtin.command:
+                cmd: >-
+                  openssl req -x509 -nodes -newkey rsa:4096
+                  -days {{ deploy_metrics_proxy_tls_self_signed_days }}
+                  -subj "/CN={{ inventory_hostname }}"
+                  -addext "subjectAltName=IP:{{ deploy_metrics_proxy_listen_address }},DNS:{{ inventory_hostname }}"
+                  -addext "extendedKeyUsage=serverAuth"
+                  -keyout {{ deploy_metrics_proxy_tls_dir }}/serverkey.pem
+                  -out {{ deploy_metrics_proxy_tls_dir }}/servercert.pem
+              when: >-
+                deploy_metrics_proxy_cert_validity.rc != 0
+                or 'does match' not in deploy_metrics_proxy_cert_address.stdout
+              changed_when: true
+              notify: Restart the metrics proxy
+
+            - name: Check the certificate of this node
+              # In check mode, a certificate to sign does not exist yet.
+              when: deploy_metrics_proxy_cert_validity.rc == 0 or not ansible_check_mode
+              block:
+                - name: Keep the private key readable by root only
+                  ansible.builtin.file:
+                    path: "{{ deploy_metrics_proxy_tls_dir }}/{{ item.name }}"
+                    owner: root
+                    group: root
+                    mode: "{{ item.mode }}"
+                  loop:
+                    - {name: serverkey.pem, mode: "0600"}
+                    - {name: servercert.pem, mode: "0644"}
+                  loop_control:
+                    label: "{{ item.name }}"
+
+                - name: Read the fingerprint of the certificate this node serves
+                  ansible.builtin.command:
+                    cmd: >-
+                      openssl x509 -noout -fingerprint -sha256
+                      -in {{ deploy_metrics_proxy_tls_dir }}/servercert.pem
+                  register: deploy_metrics_proxy_cert_fingerprint
+                  changed_when: false
+                  check_mode: false
+
+                # To compare with the certificate Prometheus is given.
+                - name: Show the fingerprint of the certificate this node serves
+                  ansible.builtin.debug:
+                    msg: "{{ deploy_metrics_proxy_cert_fingerprint.stdout | trim }}"
+
+        - name: Copy the CA client certificates are verified against
+          ansible.builtin.copy:
+            src: "{{ deploy_metrics_proxy_tls_client_ca }}"
+            dest: "{{ deploy_metrics_proxy_tls_dir }}/clientca.pem"
+            owner: root
+            group: root
+            mode: "0644"
+          when: deploy_metrics_proxy_tls_client_ca is defined
+          notify: Restart the metrics proxy
+
+    - name: Deploy the proxy configuration
+      ansible.builtin.template:
+        src: nginx.conf.j2
+        dest: "{{ deploy_metrics_proxy_config_file }}"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Restart the metrics proxy
+
+    - name: Ensure the quadlet directory exists
+      ansible.builtin.file:
+        path: /etc/containers/systemd
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Deploy the proxy container unit
+      ansible.builtin.template:
+        src: metrics-proxy.container.j2
+        dest: "/etc/containers/systemd/{{ deploy_metrics_proxy_service }}.container"
+        owner: root
+        group: root
+        mode: "0644"
+      notify:
+        - Reload systemd after the proxy unit changed
+        - Restart the metrics proxy
+
+    - name: Flush handlers before starting the proxy
+      ansible.builtin.meta: flush_handlers
+
+    # Boot activation comes from the [Install] section of the quadlet unit:
+    # systemd refuses to enable a generated unit, so there is nothing to enable
+    # here.
+    - name: Start the proxy
+      ansible.builtin.systemd:
+        name: "{{ deploy_metrics_proxy_service }}"
+        state: started
+      # In check mode, the unit of a new proxy does not exist.
+      when:
+        - deploy_metrics_proxy_manage_services | bool
+        - not ansible_check_mode
+
+    # `state: started` passes on a unit that systemd keeps restarting:
+    # between two attempts the unit is `activating`, which the module counts
+    # as running. The proxy is read back until systemd reports it active, so
+    # that the exporters never move behind a proxy that is not there.
+    - name: Check that the proxy runs
+      when:
+        - deploy_metrics_proxy_manage_services | bool
+        - not ansible_check_mode
+      block:
+        - name: Wait for the proxy to run
+          ansible.builtin.command:
+            argv: [systemctl, show, --property=ActiveState, --value, "{{ deploy_metrics_proxy_service }}"]
+          register: deploy_metrics_proxy_state
+          # The last attempt ends the wait without failing the task, so that
+          # the tasks below say why the proxy does not run.
+          until: >-
+            deploy_metrics_proxy_state.stdout == 'active'
+            or deploy_metrics_proxy_state.attempts >= deploy_metrics_proxy_start_attempts
+          retries: "{{ deploy_metrics_proxy_start_attempts }}"
+          delay: 3
+          changed_when: false
+
+        - name: Read the journal of the proxy
+          ansible.builtin.command:
+            # The unit's own output, podman's and nginx's, without the lines
+            # systemd adds about stopping and restarting it.
+            argv:
+              - journalctl
+              - --unit
+              - "{{ deploy_metrics_proxy_service }}"
+              - --identifier
+              - "{{ deploy_metrics_proxy_service }}"
+              - --lines
+              - "5"
+              - --no-pager
+              - --output
+              - cat
+          register: deploy_metrics_proxy_journal
+          changed_when: false
+          when: deploy_metrics_proxy_state.stdout != 'active'
+
+        - name: Stop when the proxy does not run
+          ansible.builtin.assert:
+            that:
+              - deploy_metrics_proxy_journal is skipped
+            fail_msg: >-
+              {{ deploy_metrics_proxy_service }} did not reach the active state
+              within {{ deploy_metrics_proxy_start_attempts * 3 }} seconds (it is
+              {{ deploy_metrics_proxy_state.stdout }}). Its journal ends with:
+              {{ deploy_metrics_proxy_journal.stdout_lines | default([]) | unique | join(' / ') }}
+            quiet: true
+
+    - name: Publish the proxy for cukinia tests
+      when: deploy_metrics_proxy_register_essential_services | bool
+      block:
+        - name: Ensure the cukinia extra essential services drop-in directory exists
+          ansible.builtin.file:
+            path: "{{ deploy_metrics_proxy_cukinia_extra_essential_services_dir }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Publish the proxy service for cukinia tests
+          ansible.builtin.template:
+            src: cukinia-extra-essential-services.j2
+            dest: "{{ deploy_metrics_proxy_cukinia_extra_essential_services_file }}"
+            owner: root
+            group: root
+            mode: "0644"
+
+- name: Look for a proxy unit to remove
+  ansible.builtin.stat:
+    path: "/etc/containers/systemd/{{ deploy_metrics_proxy_service }}.container"
+  register: deploy_metrics_proxy_unit
+  when: not deploy_metrics_proxy_enabled | bool
+
+- name: Remove the metrics proxy
+  when:
+    - not deploy_metrics_proxy_enabled | bool
+    - deploy_metrics_proxy_unit.stat.exists
+  block:
+    - name: Stop the proxy
+      ansible.builtin.systemd:
+        name: "{{ deploy_metrics_proxy_service }}"
+        state: stopped
+      register: deploy_metrics_proxy_stop
+      # A unit file systemd has not loaded yet has nothing to stop. Any other
+      # failure would leave the container running with no unit to manage it.
+      failed_when:
+        - deploy_metrics_proxy_stop is failed
+        - "'Could not find the requested service' not in deploy_metrics_proxy_stop.msg | default('')"
+      when: deploy_metrics_proxy_manage_services | bool
+
+    # The certificate directory is left in place: turning the proxy on again
+    # then serves the certificate the scrapers already trust.
+    - name: Remove the proxy container unit
+      ansible.builtin.file:
+        path: "/etc/containers/systemd/{{ deploy_metrics_proxy_service }}.container"
+        state: absent
+      notify: Reload systemd after the proxy unit changed
+
+    - name: Remove the proxy configuration
+      ansible.builtin.file:
+        path: "{{ deploy_metrics_proxy_config_file }}"
+        state: absent
+
+    - name: Remove the proxy cukinia extra services drop-in
+      ansible.builtin.file:
+        path: "{{ deploy_metrics_proxy_cukinia_extra_essential_services_file }}"
+        state: absent
+
+- name: Remove the proxy cukinia extra services drop-in
+  ansible.builtin.file:
+    path: "{{ deploy_metrics_proxy_cukinia_extra_essential_services_file }}"
+    state: absent
+  when:
+    - deploy_metrics_proxy_enabled | bool
+    - not deploy_metrics_proxy_register_essential_services | bool
