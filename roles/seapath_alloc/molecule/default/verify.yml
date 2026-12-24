@@ -92,6 +92,7 @@
       loop:
         - seapath-container-pin
         - seapath-container-unpin
+        - seapath-container-napi
       register: seapath_alloc_container_bins
 
     - name: Assert the container pinning helpers are installed

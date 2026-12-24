@@ -40,14 +40,15 @@ at 0% rather than not appearing at all. Coverage skips directories without an
 `__init__.py`, and none of these are importable packages, hence
 `include_namespace_packages`.
 
-Coverage finds files by their `.py` suffix, and five of the shipped scripts
+Coverage finds files by their `.py` suffix, and six of the shipped scripts
 have none: `seapath-alloc`, `seapath-qemu-hook`, `seapath-run`,
-`seapath-container-pin` and `seapath-container-unpin` are installed in
-`/usr/bin` under those names. They appear in the report because the suite
-imports them; delete their tests and they leave the report altogether instead
-of falling to 0%. `test_seapath_run.py`, `test_seapath_container_pin.py`,
-`test_seapath_container_unpin.py` and `test_seapath_entrypoints.py` cover all
-five.
+`seapath-container-pin`, `seapath-container-unpin` and
+`seapath-container-napi` are installed in `/usr/bin` under those names. They
+appear in the report because the suite imports them; delete their tests and
+they leave the report altogether instead of falling to 0%.
+`test_seapath_run.py`, `test_seapath_container_pin.py`,
+`test_seapath_container_unpin.py`, `test_seapath_container_napi.py` and
+`test_seapath_entrypoints.py` cover all six.
 
 Excluded from the denominator, with the reason in `.coveragerc`: the three git
 submodules (upstream projects with their own suites), the ctypes probes under

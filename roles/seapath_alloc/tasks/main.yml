@@ -75,6 +75,14 @@
     group: root
     mode: "0755"
 
+- name: Install seapath-container-napi helper
+  ansible.builtin.copy:
+    src: seapath-container-napi
+    dest: /usr/bin/seapath-container-napi
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Install seapath-run helper
   ansible.builtin.copy:
     src: seapath-run

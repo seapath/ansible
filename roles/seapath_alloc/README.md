@@ -190,6 +190,7 @@ Both are recorded by `record_fallback()` and increment the `seapath_alloc_alloca
 | `/usr/bin/seapath-qemu-hook` | libvirt hook entry point |
 | `/usr/bin/seapath-container-pin` | Pin a systemd service to an isolated core |
 | `/usr/bin/seapath-container-unpin` | Release the pin for a systemd service |
+| `/usr/bin/seapath-container-napi` | Give a container's veth one writer of its packet rings: its NAPI thread |
 | `/usr/bin/seapath-run` | Launch a third-party binary on an isolated core |
 | `/etc/libvirt/hooks/qemu.d/10-seapath-pinning` | Symlink → seapath-qemu-hook |
 | `/etc/seapath/alloc.yaml` | Host-wide settings (`allocation_strategy`) |
@@ -450,6 +451,62 @@ Rationale in [ARCHITECTURE.md](ARCHITECTURE.md), data flow 2.
 `seapath-container-unpin <service>` releases the claim.
 
 The service name may be given with or without the `.service` suffix.
+
+#### One writer for a container's packet rings
+
+```ini
+ExecStartPost=-seapath-container-napi %N pbf@be
+```
+
+`seapath-container-napi <service> <interface>[@<group>]...`
+
+The kernel writes each received frame into an `AF_PACKET` ring
+(`TPACKET_V2`) in the context of the frame's sender. On PREEMPT_RT that
+sender may lose its CPU between taking a slot of the ring and marking it
+ready, and a reader that reads the ring in order waits for it. Behind a veth
+pair that sender may be an ordinary thread: a VM's vhost, or an Open vSwitch
+handler re-injecting a frame its kernel datapath had no flow for. Preempted
+there, it holds back every frame written after it.
+
+For each interface, in the network namespace of the container of the
+service, `seapath-container-napi` waits up to 30 s for it to be up and one
+end of a veth pair whose other end is in the same namespace (the pair the
+application makes, `mac0` and `pbf` below), turns its GRO on and the
+TSO and GSO of its peer off, makes its NAPI threaded, then gives the NAPI
+thread `SCHED_FIFO` 51, above the FIFO/50 IRQ threads, on the cores of the NIC
+IRQs (`/etc/nic-irq-affinity.conf`). A sender then only queues its frame on
+the veth, and that kernel thread alone writes the rings of the interface.
+
+The same thread also takes the sending work off the application. The NAPI
+thread of an interface does the work of every frame the interface receives,
+and on the end of the pair the application sends from (`pbf` receives what it
+sends on `mac0`), that is the work of each send past the veth: the
+`tc` filter, the bridge, the copies to the other containers and VMs of the
+node. The application's thread then only queues its frame. This matters to a
+relay that reads its process bus and sends its GOOSE in the same thread: on a
+test node (2026-12-23), a send that took 490 to 570 us there made the next read
+of the bus late, about once an hour per relay. With the NAPI of `pbf` threaded,
+no run of that thread lasted 200 us in 12 h, against 42 on the relay left as it
+was.
+
+`<interface>@<group>` puts the NAPI thread of that interface on the cores of
+a group of the container, read from the groups file of
+`seapath-container-pin` (`/run/seapath-alloc/groups/<service>/groups`,
+waited for up to 30 s): `pbf@be` on the relay's best-effort core, away from the
+NIC IRQ cores, whose IRQ threads would otherwise share them with it. A group
+missing from the file, or one that fell back to the housekeeping cores,
+leaves the thread on its cores, and the tool says so.
+
+It does so only with a veth module fixed against the lost NAPI wake-up of
+PREEMPT_RT, whose `/sys/module/veth/version` starts with `veth-napi-rt`. With
+the stock module a sender preempted between marking the NAPI scheduled and
+waking its thread leaves the interface's later frames undelivered until
+something else wakes it: the interface then keeps delivering in the sender's
+context, and the tool says so. A kernel update that brings back the stock
+module therefore brings back that delivery, without failing anything.
+
+What it could not do is said in the unit's journal and stops nothing; called
+again on a running container, it does the same again.
 
 ### 3. NIC IRQ threads
 

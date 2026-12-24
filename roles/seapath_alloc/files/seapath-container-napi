@@ -1,0 +1,463 @@
+#!/usr/bin/env python3
+# Copyright (C) 2026 RTE
+# SPDX-License-Identifier: Apache-2.0
+
+"""
+Give the AF_PACKET rings of a container's interface one writer: the NAPI
+thread of its veth, in SCHED_FIFO on the cores of the NIC IRQs, or on the
+cores of one of the container's groups.
+
+Usage:
+    seapath-container-napi <service-name> <interface>[@<group>]...
+
+The kernel writes each frame into a TPACKET ring in the context of the
+frame's sender. On PREEMPT_RT that sender may lose its CPU between taking
+a slot and marking it ready, and a reader that reads the ring in order
+waits for it: an ordinary thread (a VM's vhost, an Open vSwitch handler)
+preempted there holds back every frame written after it. With the NAPI of
+the veth threaded, a sender only queues its frame, and the NAPI thread
+alone writes the rings.
+
+In the network namespace of the container of the service, this waits up
+to 30 s for each interface to be up and one end of a veth pair whose other
+end is in the same namespace (the pair the application makes; the
+interface the platform hands the container never is), turns the
+interface's GRO on and its peer's TSO and GSO off, makes its NAPI
+threaded, then gives each NAPI thread SCHED_FIFO 51, above the IRQ
+threads, on the cores of the NIC IRQs (/etc/nic-irq-affinity.conf).
+
+The NAPI thread of an interface does the work of every frame the
+interface receives. On the end of the pair the application sends from
+(pbf receives what it sends on mac0), that is the work of each
+send past the veth: the filter, the bridge, the copies to the other
+containers and VMs of the node, taken from the sending thread, which
+then only queues its frame. <interface>@<group> puts that thread on the
+cores of a group of the container, read from seapath-container-pin's
+groups file (/run/seapath-alloc/groups/<service>/groups, waited for up
+to 30 s), such as the group of its best-effort threads.
+
+Only with a veth module fixed against the lost NAPI wake-up of PREEMPT_RT,
+whose /sys/module/veth/version starts with "veth-napi-rt": with the
+stock module, a sender preempted between marking the NAPI scheduled and
+waking its thread leaves every later frame of the interface undelivered
+until something else wakes it. Without the fix nothing is changed and the
+interface keeps delivering in the sender's context.
+
+<service-name> may be given with or without the .service suffix. Nothing
+here fails the unit: what could not be done is said in its journal. The
+script is designed to be called from ExecStartPost= in a quadlet, after
+seapath-container-pin; called again on a running container, it does the
+same again.
+"""
+
+import ctypes
+import fcntl
+import os
+import socket
+import struct
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, '/usr/lib/seapath')
+
+from seapath_alloc.cgroup import cgroup_procs, cgroup_root, service_cgroups
+from seapath_alloc.claim import GROUPS_DIR
+from seapath_alloc.logging_setup import setup_logging
+from seapath_alloc.topology import Topology, format_cpu_list, parse_cpu_list
+
+VETH_VERSION = "/sys/module/veth/version"
+VETH_FIXED = "veth-napi-rt"
+NIC_IRQ_CONF = "/etc/nic-irq-affinity.conf"
+PRIORITY = 51
+WAIT = 30.0
+
+# mount(2) and umount2(2) flags (linux/mount.h).
+MS_RDONLY, MS_NOSUID, MS_NODEV, MS_NOEXEC = 1, 2, 4, 8
+MS_REMOUNT, MS_REC, MS_PRIVATE = 32, 1 << 14, 1 << 18
+SYSFS_FLAGS = MS_NOSUID | MS_NODEV | MS_NOEXEC
+MNT_DETACH = 2
+
+# The legacy ioctls of ethtool on one feature (linux/ethtool.h): the kernel
+# maps them to the features of the device.
+SIOCETHTOOL = 0x8946
+ETHTOOL_STSO, ETHTOOL_SGSO, ETHTOOL_SGRO = 0x1f, 0x24, 0x2c
+IFF_UP = 1
+
+# Generic netlink and its netdev family (linux/netdev.h): napi-get gives
+# each NAPI of the namespace with its device and, threaded, the PID of its
+# thread (since Linux 6.8).
+NETLINK_GENERIC = 16
+NLM_F_REQUEST, NLM_F_DUMP = 0x1, 0x300
+NLMSG_ERROR, NLMSG_DONE = 2, 3
+GENL_ID_CTRL, CTRL_CMD_GETFAMILY = 0x10, 3
+CTRL_ATTR_FAMILY_ID, CTRL_ATTR_FAMILY_NAME = 1, 2
+NETDEV_CMD_NAPI_GET = 11
+NETDEV_A_NAPI_IFINDEX, NETDEV_A_NAPI_PID = 1, 4
+
+
+def veth_fixed(path=VETH_VERSION):
+    """The version of the veth module when it carries the fix, else None."""
+    try:
+        with open(path) as f:
+            version = f.read().strip()
+    except OSError:
+        return None
+    return version if version.startswith(VETH_FIXED) else None
+
+
+def nic_irq_cpus(path=NIC_IRQ_CONF):
+    """
+    The cores the NIC IRQs are pinned to: each line of the file is
+    "<interface> <cpu list>" or "<interface> slot=<name>:<cpu list>".
+    """
+    cpus = set()
+    try:
+        with open(path) as f:
+            lines = f.readlines()
+    except OSError:
+        return []
+    for line in lines:
+        fields = line.split("#", 1)[0].split()
+        if len(fields) != 2:
+            continue
+        value = fields[1]
+        if value.startswith("slot="):
+            value = value.partition(":")[2]
+        try:
+            cpus.update(parse_cpu_list(value))
+        except ValueError:
+            continue
+    return sorted(cpus)
+
+
+def group_cpus(name, group, root=GROUPS_DIR, wait=WAIT):
+    """
+    The cores of a group of the container, read from its groups file
+    ("<group> <cores>" lines) and waited for up to wait s; [] when the
+    group is missing or fell back to the housekeeping cores.
+    """
+    path = os.path.join(root, name, "groups")
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            with open(path) as f:
+                lines = f.readlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            fields = line.split()
+            if len(fields) == 2 and fields[0] == group:
+                try:
+                    cpus = parse_cpu_list(fields[1])
+                except ValueError:
+                    return []
+                # A real-time thread has no place on the housekeeping cores.
+                if set(cpus) <= set(Topology().housekeeping_cpus()):
+                    return []
+                return sorted(cpus)
+        if time.monotonic() >= deadline:
+            return []
+        time.sleep(0.1)
+
+
+def payload_pid(service, wait=WAIT):
+    """A PID of the container of the service, waited for up to wait s."""
+    deadline = time.monotonic() + wait
+    while True:
+        root = cgroup_root(service)
+        if root:
+            payload, _rest = service_cgroups(root)
+            for d in payload:
+                pids = cgroup_procs(d)
+                if pids:
+                    return pids[0]
+        if time.monotonic() >= deadline:
+            return 0
+        time.sleep(0.1)
+
+
+def read_attr(net, dev, attr):
+    """A number of a device under net, -1 when it cannot be read."""
+    try:
+        with open(os.path.join(net, dev, attr)) as f:
+            return int(f.read().strip(), 0)
+    except (OSError, ValueError):
+        return -1
+
+
+def veth_up(net, iface):
+    """
+    The peer of iface and iface's index when iface is up and one end of a
+    veth pair whose other end is in the same namespace, else ("", 0). The
+    two ends name each other's index.
+    """
+    index, link = read_attr(net, iface, "ifindex"), read_attr(net, iface, "iflink")
+    if index < 0 or link < 0 or link == index:
+        return "", 0
+    if read_attr(net, iface, "flags") & IFF_UP == 0:
+        return "", 0
+    try:
+        devs = sorted(os.listdir(net))
+    except OSError:
+        return "", 0
+    for dev in devs:
+        if (dev != iface and read_attr(net, dev, "ifindex") == link
+                and read_attr(net, dev, "iflink") == index):
+            return dev, index
+    return "", 0
+
+
+def ethtool_set(sock, dev, cmd, data):
+    value = ctypes.create_string_buffer(struct.pack("II", cmd, data))
+    ifr = struct.pack("16sP", dev.encode(), ctypes.addressof(value))
+    fcntl.ioctl(sock.fileno(), SIOCETHTOOL, ifr.ljust(40, b"\0"))
+
+
+def nl_attr(typ, payload):
+    attr = struct.pack("HH", 4 + len(payload), typ) + payload
+    return attr + b"\0" * (-len(attr) % 4)
+
+
+def nl_attrs(buf):
+    """The attributes of a generic netlink payload, by type."""
+    out, off = {}, 0
+    while off + 4 <= len(buf):
+        length, typ = struct.unpack_from("HH", buf, off)
+        if length < 4 or off + length > len(buf):
+            break
+        out[typ & 0x3fff] = buf[off + 4:off + length]
+        off += (length + 3) & ~3
+    return out
+
+
+def genl_request(sock, family, flags, cmd, attrs=b""):
+    """
+    Send one request and return the payload of each answer, after its
+    generic netlink header, until the end of a dump.
+    """
+    msg = struct.pack("IHHII", 20 + len(attrs), family, flags, 1, 0)
+    sock.send(msg + struct.pack("BBH", cmd, 1, 0) + attrs)
+    out = []
+    while True:
+        data = sock.recv(1 << 16)
+        off = 0
+        while off + 16 <= len(data):
+            length, typ = struct.unpack_from("IH", data, off)
+            if length < 16:
+                return out
+            body = data[off + 16:off + length]
+            if typ == NLMSG_DONE:
+                return out
+            if typ == NLMSG_ERROR:
+                err = struct.unpack_from("i", body)[0] if len(body) >= 4 else 0
+                if err:
+                    raise OSError(-err, os.strerror(-err))
+                return out
+            out.append(body[4:])
+            off += (length + 3) & ~3
+        if not flags & NLM_F_DUMP:
+            return out
+
+
+def napi_threads(index):
+    """The PIDs of the NAPI threads of the device index, in this namespace."""
+    with socket.socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_GENERIC) as s:
+        s.bind((0, 0))
+        family = 0
+        for m in genl_request(s, GENL_ID_CTRL, NLM_F_REQUEST, CTRL_CMD_GETFAMILY,
+                              nl_attr(CTRL_ATTR_FAMILY_NAME, b"netdev\0")):
+            fid = nl_attrs(m).get(CTRL_ATTR_FAMILY_ID, b"")
+            if len(fid) >= 2:
+                family = struct.unpack_from("H", fid)[0]
+        if not family:
+            raise OSError("no netdev family of generic netlink")
+        pids = []
+        for m in genl_request(s, family, NLM_F_REQUEST | NLM_F_DUMP,
+                              NETDEV_CMD_NAPI_GET):
+            a = nl_attrs(m)
+            i, t = a.get(NETDEV_A_NAPI_IFINDEX, b""), a.get(NETDEV_A_NAPI_PID, b"")
+            if len(i) >= 4 and len(t) >= 4 and struct.unpack_from("I", i)[0] == index:
+                pids.append(struct.unpack_from("I", t)[0])
+        return pids
+
+
+def _mount(libc, source, target, fstype, flags):
+    if libc.mount(source, target, fstype, flags, None) != 0:
+        err = ctypes.get_errno()
+        raise OSError(err, f"mount {target.decode()}: {os.strerror(err)}")
+
+
+def enter(pid):
+    """
+    Enter the network namespace of pid, in a mount namespace of this
+    process's own, and mount there a sysfs that shows the devices of that
+    network namespace. Returns its class/net, the mount point, and whether
+    that sysfs was read-only.
+
+    A sysfs mounted for a network namespace shares the superblock of those
+    already mounted for it. When the containers of a pod mounted theirs
+    read-only first, superblock included (seen on a SEAPATH node with
+    Podman 5.4), this one is read-only too: it is made writable for the
+    time of the change, and leave() puts it back. The containers' own
+    mounts stay read-only throughout.
+    """
+    libc = ctypes.CDLL(None, use_errno=True)
+    os.unshare(os.CLONE_NEWNS)
+    _mount(libc, b"none", b"/", None, MS_REC | MS_PRIVATE)
+    fd = os.open(f"/proc/{pid}/ns/net", os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        os.setns(fd, os.CLONE_NEWNET)
+    finally:
+        os.close(fd)
+    mnt = tempfile.mkdtemp(prefix="seapath-napi-")
+    _mount(libc, b"sysfs", mnt.encode(), b"sysfs", SYSFS_FLAGS)
+    ro = bool(os.statvfs(mnt).f_flag & os.ST_RDONLY)
+    if ro:
+        try:
+            _mount(libc, None, mnt.encode(), None, MS_REMOUNT | SYSFS_FLAGS)
+        except OSError:
+            leave(mnt)
+            raise
+    return os.path.join(mnt, "class", "net"), mnt, ro
+
+
+def leave(mnt, ro=False):
+    """
+    Unmount the sysfs of enter(), read-only again when it was. Returns
+    False when it could not be made read-only again.
+    """
+    libc = ctypes.CDLL(None, use_errno=True)
+    put_back = True
+    if ro:
+        put_back = libc.mount(None, mnt.encode(), None,
+                              MS_REMOUNT | MS_RDONLY | SYSFS_FLAGS, None) == 0
+    libc.umount2(mnt.encode(), MNT_DETACH)
+    try:
+        os.rmdir(mnt)
+    except OSError:
+        pass
+    return put_back
+
+
+def threaded(net, iface, wait=WAIT):
+    """
+    In the namespace entered: wait for iface, set its features, make its
+    NAPI threaded and return (peer, NAPI thread PIDs).
+    """
+    deadline = time.monotonic() + wait
+    while True:
+        peer, index = veth_up(net, iface)
+        if peer:
+            break
+        if time.monotonic() >= deadline:
+            raise OSError(f"{iface} is not up with its veth peer in the"
+                          f" container after {wait:g} s")
+        time.sleep(0.1)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        for dev, cmd, on, name in ((peer, ETHTOOL_STSO, 0, "TSO"),
+                                   (peer, ETHTOOL_SGSO, 0, "GSO"),
+                                   (iface, ETHTOOL_SGRO, 1, "GRO")):
+            try:
+                ethtool_set(s, dev, cmd, on)
+            except OSError as exc:
+                raise OSError(f"{name} of {dev}: {exc.strerror or exc}") from exc
+    with open(os.path.join(net, iface, "threaded"), "w") as f:
+        f.write("1\n")
+    # The kernel makes the threads as threaded is written; GRO enables the
+    # NAPI of a veth that is up at once.
+    while True:
+        pids = napi_threads(index)
+        if pids or time.monotonic() >= deadline:
+            break
+        time.sleep(0.1)
+    if not pids:
+        raise OSError(f"{iface} has no NAPI thread")
+    return peer, pids
+
+
+def schedule(pids, cpus, priority=PRIORITY):
+    """SCHED_FIFO priority on cpus for each thread; the PIDs that refused."""
+    refused = []
+    for pid in pids:
+        try:
+            if cpus:
+                os.sched_setaffinity(pid, cpus)
+            os.sched_setscheduler(pid, os.SCHED_FIFO, os.sched_param(priority))
+        except OSError:
+            refused.append(pid)
+    return refused
+
+
+def main():
+    setup_logging()
+    if len(sys.argv) < 3:
+        sys.stderr.write(f"usage: {sys.argv[0]} <service-name>"
+                         " <interface>[@<group>]...\n")
+        sys.exit(1)
+    name = sys.argv[1]
+    if name.endswith(".service"):
+        name = name[:-8]
+    service = f"{name}.service"
+    places = [arg.partition("@")[::2] for arg in sys.argv[2:]]
+    ifaces = [iface for iface, _group in places]
+
+    version = veth_fixed()
+    if not version:
+        print(f"{service}: {' '.join(ifaces)} left without NAPI: the veth module"
+              f" has no fix against the lost NAPI wake-up of PREEMPT_RT"
+              f" ({VETH_VERSION} does not start with {VETH_FIXED})")
+        return
+    cpus = {}
+    for iface, group in places:
+        if group:
+            cpus[iface] = group_cpus(name, group)
+            if not cpus[iface]:
+                sys.stderr.write(f"warning: {service}: no core of group {group}"
+                                 f" in {os.path.join(GROUPS_DIR, name, 'groups')},"
+                                 f" the NAPI threads of {iface} keep their cores\n")
+        else:
+            cpus[iface] = nic_irq_cpus()
+            if not cpus[iface]:
+                sys.stderr.write(f"warning: {service}: no NIC IRQ core in"
+                                 f" {NIC_IRQ_CONF}, the NAPI threads of {iface}"
+                                 " keep their cores\n")
+    pid = payload_pid(service)
+    if not pid:
+        sys.stderr.write(f"warning: {service}: no process in its container after"
+                         f" {WAIT:g} s, {' '.join(ifaces)} left without NAPI\n")
+        return
+
+    # Every interface is set up in the container's namespaces, then the
+    # threads are scheduled: their PIDs are the host's.
+    done = []
+    try:
+        net, mnt, ro = enter(pid)
+    except OSError as exc:
+        sys.stderr.write(f"warning: {service}: namespaces of {pid}: {exc}\n")
+        return
+    try:
+        for iface in ifaces:
+            try:
+                done.append((iface,) + threaded(net, iface))
+            except OSError as exc:
+                sys.stderr.write(f"warning: {service}: {exc}\n")
+    finally:
+        if not leave(mnt, ro):
+            sys.stderr.write(f"warning: {service}: the sysfs of the container's"
+                             " network namespace could not be made read-only"
+                             " again\n")
+
+    for iface, peer, pids in done:
+        cpu_str = format_cpu_list(cpus[iface]) or "their cores"
+        refused = schedule(pids, cpus[iface])
+        if refused:
+            sys.stderr.write(f"warning: {service}: NAPI thread(s) {refused} of"
+                             f" {iface} refused FIFO {PRIORITY} on {cpu_str}\n")
+        print(f"{service}: {iface} (peer {peer}) threaded, NAPI thread(s)"
+              f" {' '.join(map(str, pids))} FIFO {PRIORITY} on core(s) {cpu_str}"
+              f" ({version})")
+
+
+if __name__ == "__main__":
+    main()
