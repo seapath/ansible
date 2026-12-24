@@ -1,0 +1,78 @@
+# Copyright (C) 2026 RTE
+# SPDX-License-Identifier: Apache-2.0
+---
+# Turning this on deploys the proxy and moves the exporters of the node to the
+# loopback: deploy_prometheus_exporters and cephadm read this variable to
+# decide where they bind.
+deploy_metrics_proxy_enabled: false
+
+# The slim variant only carries the core modules, which are all this role uses.
+deploy_metrics_proxy_image: docker.io/library/nginx:1.30.5-alpine-slim
+
+# The single endpoint this node exposes.
+deploy_metrics_proxy_listen_address: "{{ ip_addr | default(ansible_host) }}"
+deploy_metrics_proxy_listen_port: 9464
+
+# Server certificate and key, as paths on the Ansible machine. Give both or
+# neither: without them the node signs its own certificate.
+# deploy_metrics_proxy_tls_cert: /path/to/servercert.pem
+# deploy_metrics_proxy_tls_key: /path/to/serverkey.pem
+deploy_metrics_proxy_tls_self_signed: true
+deploy_metrics_proxy_tls_self_signed_days: 3650
+# A self-signed certificate this close to its expiry is replaced on the next
+# run.
+deploy_metrics_proxy_tls_renew_before_days: 30
+# The CA that client certificates are verified against. Setting it requires
+# mutual TLS.
+# deploy_metrics_proxy_tls_client_ca: /path/to/clientca.pem
+deploy_metrics_proxy_tls_dir: /etc/seapath-metrics-proxy/cert.d
+deploy_metrics_proxy_tls_min_version: "1.2"
+
+# How long the proxy waits for an exporter before answering 504. Keep it under
+# the scrape timeout of Prometheus (10s by default), so that a slow exporter is
+# reported as such.
+deploy_metrics_proxy_read_timeout: 8s
+
+# The exporters running on this host. Derived from the inventory groups the
+# same way deploy_prometheus_exporters derives its own list, which an
+# inventory overrides for both roles at once by setting
+# deploy_prometheus_exporters_exporters. The proxy is deployed before the
+# exporters role runs, so that role checks it moves no exporter missing from
+# this list.
+deploy_metrics_proxy_exporters: >-
+  {{
+    deploy_prometheus_exporters_exporters | default(
+      (
+        ['node-exporter']
+        + (
+          deploy_metrics_proxy_group_exporters.cluster_machines
+          if inventory_hostname in groups.get('cluster_machines', [])
+          else []
+        )
+        + (
+          deploy_metrics_proxy_group_exporters.hypervisors
+          if inventory_hostname in groups.get('hypervisors', [])
+          else []
+        )
+      ) | unique
+    )
+  }}
+
+# The Ceph mgr prometheus module, which is deployed by cephadm and not by the
+# exporters role, so it is selected on its own.
+deploy_metrics_proxy_serve_ceph: >-
+  {{
+    inventory_hostname in groups.get('cluster_machines', [])
+    and (cephadm_prometheus_exporter_enabled | default(true) | bool)
+  }}
+
+# CPUs the proxy may use. Empty: every CPU outside isolcpus, or no pinning on a
+# machine without isolcpus.
+deploy_metrics_proxy_cpu_affinity: ""
+deploy_metrics_proxy_cpu_quota: 25%
+deploy_metrics_proxy_nice: 5
+
+deploy_metrics_proxy_manage_services: true
+deploy_metrics_proxy_register_essential_services: true
+deploy_metrics_proxy_cukinia_extra_essential_services_dir: /etc/cukinia/extra-essential-services.d
+deploy_metrics_proxy_cukinia_extra_essential_services_file: "{{ deploy_metrics_proxy_cukinia_extra_essential_services_dir }}/deploy_metrics_proxy"
