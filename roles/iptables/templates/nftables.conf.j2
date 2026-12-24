@@ -1,0 +1,17 @@
+#!/usr/sbin/nft -f
+# {{ ansible_managed }}
+# iptables role: nftables mode
+#
+# The rules of /etc/iptables, translated by iptables-restore-translate because
+# the running kernel lacks an xtables extension they use. Edit them there: this
+# file is overwritten. Each table is deleted and created again, so that loading
+# this file replaces the tables of the rules as iptables-restore does, and
+# leaves the tables of other tools (libvirt, netavark) alone.
+{% for line in iptables_nft_translation.results | map(attribute='stdout_lines') | flatten if line and not line.startswith('#') %}
+{%   if line.startswith('add table ') %}
+
+table {{ line.split()[2:4] | join(' ') }}
+delete table {{ line.split()[2:4] | join(' ') }}
+{%   endif %}
+{{ line }}
+{% endfor %}
