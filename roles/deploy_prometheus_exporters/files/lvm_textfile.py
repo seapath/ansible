@@ -141,6 +141,20 @@ def lv_labels(row):
     return {"vg": row["vg_name"], "lv": row["lv_name"]}
 
 
+def one_per_lv(rows):
+    """
+    The first row of each logical volume.
+
+    segtype is a field of the segments, so lvs prints one row per segment: an
+    LV extended after another one was created has several, equal but for
+    segtype. node_exporter refuses a sample that is there twice.
+    """
+    first = {}
+    for row in rows:
+        first.setdefault((row["vg_name"], row["lv_name"]), row)
+    return list(first.values())
+
+
 def families_from(rows, metrics, labels):
     """One family per metric, holding a sample for every row where it applies."""
     families = []
@@ -173,7 +187,7 @@ def lv_info(rows):
 def collect(timeout):
     vgs = report("vgs", VG_FIELDS, "vg", timeout)
     pvs = report("pvs", PV_FIELDS, "pv", timeout)
-    lvs = report("lvs", LV_FIELDS, "lv", timeout)
+    lvs = one_per_lv(report("lvs", LV_FIELDS, "lv", timeout))
     return (
         families_from(vgs, VG_METRICS, vg_labels)
         + families_from(pvs, PV_METRICS, pv_labels)
