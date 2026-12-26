@@ -130,6 +130,24 @@ def test_collect_reports_every_layer(fake_lvm):
     assert 'seapath_lvm_lv_healthy{vg="vg1",lv="root"} 1' in lines
 
 
+def test_collect_reports_an_lv_of_several_segments_once(monkeypatch):
+    rows = LVS["report"][0]["lv"]
+    # root extended past root-snap: lvs prints it once per segment.
+    lvs = {"report": [{"lv": [rows[0], rows[0], rows[1]]}]}
+    monkeypatch.setattr(
+        lvm_textfile.subprocess,
+        "run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, stdout=json.dumps({**REPORTS, "lvs": lvs}[cmd[1]])),
+    )
+
+    lines = sample_lines(lvm_textfile.render(lvm_textfile.collect(15)))
+
+    series = [line.rsplit(" ", 1)[0] for line in lines]
+    assert len(series) == len(set(series))
+    assert 'seapath_lvm_lv_size_bytes{vg="vg1",lv="root"} 16106127360' in lines
+    assert 'seapath_lvm_lv_size_bytes{vg="vg1",lv="root-snap"} 4294967296' in lines
+
+
 def test_collect_leaves_out_the_values_that_do_not_apply(fake_lvm):
     text = lvm_textfile.render(lvm_textfile.collect(15))
 
